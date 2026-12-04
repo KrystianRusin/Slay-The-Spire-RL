@@ -1068,11 +1068,224 @@
     {
       "id": 14,
       "type": "row",
-      "title": "Learner",
+      "title": "What it likes: card rewards ($character)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 42,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Top 10 cards",
+      "description": "The cards it picks most over others when offered, as the chance it picks each over an average card (50% = average). Ranked from every card reward, so a preference carries across offers; rarely offered cards stay near 50% until there is evidence, and recent versions' picks count most.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "topk(10, sts_card_reward_score{context=\"$character\"})",
+          "legendFormat": "{{item}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "id": 15,
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 8,
+        "h": 12
+      }
+    },
+    {
+      "type": "table",
+      "title": "Every card offered",
+      "description": "All of this character's cards it has been offered, best first (click a header to sort). Skip is ranked too: cards below it are ones it would rather skip. Offered and picked count recent versions most; pick rate = picked / offered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "{__name__=~\"sts_card_reward_score|sts_card_reward_offered|sts_card_reward_picked\", context=\"$character\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "__name__",
+            "rowField": "item",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "binary",
+            "alias": "Pick rate",
+            "replaceFields": false,
+            "binary": {
+              "left": "sts_card_reward_picked",
+              "operator": "/",
+              "right": "sts_card_reward_offered"
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "item\\__name__": 0,
+              "sts_card_reward_score": 1,
+              "sts_card_reward_offered": 2,
+              "sts_card_reward_picked": 3,
+              "Pick rate": 4
+            },
+            "renameByName": {
+              "item\\__name__": "Card",
+              "sts_card_reward_score": "Score (vs an average card)",
+              "sts_card_reward_offered": "Offered",
+              "sts_card_reward_picked": "Picked"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Score (vs an average card)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "continuous-RdYlGr"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pick rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Score (vs an average card)",
+            "desc": true
+          }
+        ]
+      },
+      "id": 16,
+      "gridPos": {
+        "x": 8,
+        "y": 43,
+        "w": 16,
+        "h": 12
+      }
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Learner",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 55,
         "w": 24,
         "h": 1
       },
@@ -1163,10 +1376,10 @@
           "mode": "multi"
         }
       },
-      "id": 15,
+      "id": 18,
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 56,
         "w": 8,
         "h": 8
       }
@@ -1231,10 +1444,10 @@
           "mode": "multi"
         }
       },
-      "id": 16,
+      "id": 19,
       "gridPos": {
         "x": 8,
-        "y": 43,
+        "y": 56,
         "w": 8,
         "h": 8
       }
@@ -1300,10 +1513,10 @@
           "mode": "multi"
         }
       },
-      "id": 17,
+      "id": 20,
       "gridPos": {
         "x": 16,
-        "y": 43,
+        "y": 56,
         "w": 8,
         "h": 8
       }
@@ -1368,10 +1581,10 @@
           "mode": "multi"
         }
       },
-      "id": 18,
+      "id": 21,
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 64,
         "w": 8,
         "h": 8
       }
@@ -1437,10 +1650,10 @@
           "mode": "multi"
         }
       },
-      "id": 19,
+      "id": 22,
       "gridPos": {
         "x": 8,
-        "y": 51,
+        "y": 64,
         "w": 8,
         "h": 8
       }
@@ -1515,22 +1728,22 @@
           "mode": "multi"
         }
       },
-      "id": 20,
+      "id": 23,
       "gridPos": {
         "x": 16,
-        "y": 51,
+        "y": 64,
         "w": 8,
         "h": 8
       }
     },
     {
-      "id": 21,
+      "id": 24,
       "type": "row",
       "title": "Pipeline",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 72,
         "w": 24,
         "h": 1
       },
@@ -1574,10 +1787,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 22,
+      "id": 25,
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 73,
         "w": 4,
         "h": 4
       }
@@ -1637,10 +1850,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 23,
+      "id": 26,
       "gridPos": {
         "x": 4,
-        "y": 60,
+        "y": 73,
         "w": 5,
         "h": 4
       }
@@ -1692,10 +1905,10 @@
         "graphMode": "none",
         "textMode": "value_and_name"
       },
-      "id": 24,
+      "id": 27,
       "gridPos": {
         "x": 9,
-        "y": 60,
+        "y": 73,
         "w": 5,
         "h": 4
       }
@@ -1738,10 +1951,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 25,
+      "id": 28,
       "gridPos": {
         "x": 14,
-        "y": 60,
+        "y": 73,
         "w": 5,
         "h": 4
       }
@@ -1784,10 +1997,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 26,
+      "id": 29,
       "gridPos": {
         "x": 19,
-        "y": 60,
+        "y": 73,
         "w": 5,
         "h": 4
       }
@@ -1852,10 +2065,10 @@
           "mode": "multi"
         }
       },
-      "id": 27,
+      "id": 30,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 77,
         "w": 12,
         "h": 8
       }
@@ -1921,10 +2134,10 @@
           "mode": "multi"
         }
       },
-      "id": 28,
+      "id": 31,
       "gridPos": {
         "x": 12,
-        "y": 64,
+        "y": 77,
         "w": 12,
         "h": 8
       }
@@ -1990,10 +2203,10 @@
           "mode": "multi"
         }
       },
-      "id": 29,
+      "id": 32,
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 85,
         "w": 12,
         "h": 8
       }
@@ -2059,10 +2272,10 @@
           "mode": "multi"
         }
       },
-      "id": 30,
+      "id": 33,
       "gridPos": {
         "x": 12,
-        "y": 72,
+        "y": 85,
         "w": 12,
         "h": 8
       }
@@ -2101,6 +2314,22 @@
             "selected": false
           }
         ]
+      },
+      {
+        "type": "query",
+        "name": "character",
+        "label": "Character",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(sts_card_reward_score, context)",
+          "refId": "character"
+        },
+        "definition": "label_values(sts_card_reward_score, context)",
+        "refresh": 2,
+        "sort": 1
       }
     ]
   },

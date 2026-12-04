@@ -20,7 +20,7 @@ from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.policy import TrainingConfig, make_model
 from sts2.env import Sts2Env
 from sts2.host import Host, HostError
-from sts2.metrics import FightTracker, report_episode
+from sts2.metrics import FightTracker, card_reward_choice, report_episode
 from sts2.vocab import CHARACTERS
 
 # A run that hasn't ended after this many decisions is cut off: a policy that
@@ -152,6 +152,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         raise HostError(f"start_run failed: {state.get('message')}")
     actor.begin_run(character, ascension, state)
     fight = FightTracker()
+    card_choices = []  # (chosen, options) for each card reward answered
     refusals = 0
     outcome = "cut_off"
     while actor.episode_steps < MAX_RUN_STEPS:
@@ -163,6 +164,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         if command is None:
             actor.internal()
             continue
+        choice = card_reward_choice(actor.env.state, command)
         reply = host.send(command)
         if reply.get("type") == "error":
             if reply.get("error_code") == "combat_turn_timeout" or refusals >= MAX_REFUSALS:
@@ -171,6 +173,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
             actor.refused()
             continue
         refusals = 0
+        if choice:
+            card_choices.append(choice)
         actor.accepted(reply)
     else:
         actor.cut_off()
@@ -180,6 +184,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     result = {"character": character, "seed": seed, "outcome": outcome, "act": act_reached, "floor": floor,
               "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
               "seconds": round(time.monotonic() - started, 1)}
+    if card_choices:
+        result["card_choices"] = card_choices  # reported, then dropped before the episode log
     if outcome == "defeat":
         # The fight still in progress when the game ended (None: died outside one).
         result["killed_by"] = fight.encounter()
@@ -261,9 +267,10 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
         print(f"Environment {env_id}: episode {episode} {result['outcome']}: {character} "
               f"act={result.get('act')} floor={result.get('floor')} reward={result['reward']:.1f} "
               f"steps={result['steps']}" + (f" ({result['error']})" if "error" in result else ""), flush=True)
+        if stats is not None:
+            report_episode(stats, result)
+        result.pop("card_choices", None)  # too long for a log line
         if episode_log:
             with open(episode_log, "a") as f:
                 f.write(json.dumps(result) + "\n")
-        if stats is not None:
-            report_episode(stats, result)
         episode += 1

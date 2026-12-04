@@ -9,10 +9,13 @@
 //
 // Env: COORDINATOR_PORT [50052; 0 picks a free port], COORDINATOR_LONG_POLL_SECONDS [30],
 // COORDINATOR_ROUND_SIZE [1]: rollouts per round, one per actor,
-// COORDINATOR_METRICS_PORT [9100; 0 picks a free port].
+// COORDINATOR_METRICS_PORT [9100; 0 picks a free port],
+// COORDINATOR_CHOICE_HALF_LIFE [20]: versions after which a reported pick counts half
+// (internal/choices), COORDINATOR_CHOICE_FIT_SECONDS [60]: how often the rankings are refitted.
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -27,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 
 	"sts/coordinator/gen/stsv1"
+	"sts/coordinator/internal/choices"
 	"sts/coordinator/internal/metrics"
 	"sts/coordinator/internal/rounds"
 	"sts/coordinator/internal/server"
@@ -59,6 +63,14 @@ func main() {
 	}
 
 	metricsPort := envOr("COORDINATOR_METRICS_PORT", "9100")
+	halfLife, err := strconv.ParseFloat(envOr("COORDINATOR_CHOICE_HALF_LIFE", "20"), 64)
+	if err != nil {
+		log.Fatalf("COORDINATOR_CHOICE_HALF_LIFE: %v", err)
+	}
+	fitSeconds, err := strconv.ParseFloat(envOr("COORDINATOR_CHOICE_FIT_SECONDS", "60"), 64)
+	if err != nil || fitSeconds <= 0 {
+		log.Fatalf("COORDINATOR_CHOICE_FIT_SECONDS must be a positive number, got %q", os.Getenv("COORDINATOR_CHOICE_FIT_SECONDS"))
+	}
 
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
@@ -70,6 +82,10 @@ func main() {
 	}
 
 	weightStore, roundStore, stats := weights.NewStore(), rounds.NewStore(roundSize), metrics.New(roundSize)
+	ranker := choices.New(halfLife)
+	stats.Registry.MustRegister(choices.Collector{Ranker: ranker})
+	// The rankings are refitted on their own goroutine, so a fit never holds up a call.
+	go ranker.Run(context.Background(), time.Duration(fitSeconds*float64(time.Second)))
 	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxMessageBytes), grpc.MaxSendMsgSize(maxMessageBytes))
 	stsv1.RegisterActorAPIServer(grpcServer, &server.ActorAPI{
 		Weights:  weightStore,
@@ -77,8 +93,9 @@ func main() {
 		Metrics:  stats,
 		LongPoll: time.Duration(longPollSeconds * float64(time.Second)),
 	})
-	stsv1.RegisterLearnerAPIServer(grpcServer, &server.LearnerAPI{Weights: weightStore, Rounds: roundStore, Metrics: stats})
-	stsv1.RegisterStatsAPIServer(grpcServer, &server.StatsAPI{Metrics: stats})
+	stsv1.RegisterLearnerAPIServer(grpcServer, &server.LearnerAPI{
+		Weights: weightStore, Rounds: roundStore, Metrics: stats, Choices: ranker})
+	stsv1.RegisterStatsAPIServer(grpcServer, &server.StatsAPI{Metrics: stats, Choices: ranker})
 
 	// Metrics are served on their own goroutine: gRPC's Serve below blocks this one.
 	metricsServer := &http.Server{}

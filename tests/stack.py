@@ -32,7 +32,8 @@ class Coordinator:
             [COORDINATOR_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             env={**os.environ, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
                  "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS),
-                 "COORDINATOR_METRICS_PORT": "0"})  # a free port, so tests can run several at once
+                 "COORDINATOR_METRICS_PORT": "0",  # a free port, so tests can run several at once
+                 "COORDINATOR_CHOICE_FIT_SECONDS": "0.1"})  # rankings refitted quickly for tests
         line = self.process.stdout.readline()
         match = re.search(r"listening on port (\d+), metrics on port (\d+)", line)
         assert match, line

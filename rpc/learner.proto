@@ -102,6 +102,7 @@ message StatsReport {
   string source = 1;                  // who is reporting (an actor id, "learner"), for the coordinator's log
   repeated Stat counters = 2;         // added to counters: value is how much it went up since the last report
   repeated Stat gauges = 3;           // gauges set to value
+  repeated Choice choices = 4;        // picks, for the coordinator to rank items by
 }
 
 // One number for the metric `name` with these labels. A name keeps the same
@@ -112,9 +113,20 @@ message Stat {
   double value = 3;
 }
 
+// One pick of an item from the options offered. The coordinator ranks the
+// items of each (name, context) by how often each is picked over the others,
+// and publishes the ranking as <name>_score, <name>_offered and <name>_picked.
+message Choice {
+  string name = 1;              // which ranking, e.g. "sts_card_reward"
+  string context = 2;           // which part of it, e.g. a character
+  string chosen = 3;            // one of the options
+  repeated string options = 4;  // everything offered, chosen included
+}
+
 message StatsAck {
   int32 accepted = 1;
-  int32 rejected = 2;   // bad name, changed label names, negative counter add, or over a limit
+  int32 rejected = 2;   // bad name, changed label names, negative counter add, a choice not among
+                        // its options, or over a limit
   string error = 3;     // why the first one was rejected
 }
 

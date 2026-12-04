@@ -141,6 +141,40 @@ def bars(title, description, queries, unit="short", decimals=1, sort=True):
     return panel
 
 
+def card_table(title, description):
+    """Every card the chosen character has been offered: score, offered, picked and pick rate.
+
+    One instant query fetches all three metrics as rows of (card, metric name,
+    value); "grouping to matrix" turns that into one row per card with a column
+    per metric.
+    """
+    score, offered, picked = ("sts_card_reward_score", "sts_card_reward_offered", "sts_card_reward_picked")
+    query = f'{{__name__=~"{score}|{offered}|{picked}", context="$character"}}'
+    return {"type": "table", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": [{**t, "format": "table"} for t in targets([(query, "")], instant=True)],
+            "transformations": [
+                {"id": "groupingToMatrix", "options": {"columnField": "__name__", "rowField": "item",
+                                                       "valueField": "Value"}},
+                {"id": "calculateField", "options": {
+                    "mode": "binary", "alias": "Pick rate", "replaceFields": False,
+                    "binary": {"left": picked, "operator": "/", "right": offered}}},
+                {"id": "organize", "options": {
+                    "indexByName": {"item\\__name__": 0, score: 1, offered: 2, picked: 3, "Pick rate": 4},
+                    "renameByName": {"item\\__name__": "Card", score: "Score (vs an average card)",
+                                     offered: "Offered", picked: "Picked"}}},
+            ],
+            "fieldConfig": {"defaults": {"decimals": 1}, "overrides": [
+                {"matcher": {"id": "byName", "options": "Score (vs an average card)"},
+                 "properties": [{"id": "unit", "value": "percentunit"}, {"id": "min", "value": 0},
+                                {"id": "max", "value": 1},
+                                {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "gradient"}},
+                                {"id": "color", "value": {"mode": "continuous-RdYlGr"}}]},
+                {"matcher": {"id": "byName", "options": "Pick rate"},
+                 "properties": [{"id": "unit", "value": "percentunit"}]}]},
+            "options": {"showHeader": True, "cellHeight": "sm",
+                        "sortBy": [{"displayName": "Score (vs an average card)", "desc": True}]}}
+
+
 def per_run(numerator, by="character", window=W, zero_if_none=False):
     """A sum per run: e.g. mean floor = floors added up / runs, over window.
 
@@ -211,6 +245,18 @@ def build():
                           [(f"sum by (character) (rate(sts_episodes_total[{W}])) * 60", "{{character}}")],
                           min_zero=True), 24, 7)
 
+    layout.section("What it likes: card rewards ($character)")
+    layout.add(bars("Top 10 cards", "The cards it picks most over others when offered, as the chance it "
+                    "picks each over an average card (50% = average). Ranked from every card reward, so a "
+                    "preference carries across offers; rarely offered cards stay near 50% until there is "
+                    "evidence, and recent versions' picks count most.",
+                    [('topk(10, sts_card_reward_score{context="$character"})', "{{item}}")],
+                    unit="percentunit"), 8, 12)
+    layout.add(card_table("Every card offered", "All of this character's cards it has been offered, best "
+                          "first (click a header to sort). Skip is ranked too: cards below it are ones it "
+                          "would rather skip. Offered and picked count recent versions most; pick rate = "
+                          "picked / offered."), 16, 12)
+
     layout.section("Learner")
     layout.add(timeseries("Losses", "PPO policy loss (left) and value loss (right) of the latest round.",
                           [("learner_policy_loss", "policy loss"), ("learner_value_loss", "value loss")],
@@ -263,10 +309,13 @@ def build():
     smoothing = {"type": "custom", "name": "smoothing", "label": "Smoothing", "query": "5m,15m,30m,1h",
                  "current": {"text": "15m", "value": "15m"},
                  "options": [{"text": v, "value": v, "selected": v == "15m"} for v in ("5m", "15m", "30m", "1h")]}
+    character = {"type": "query", "name": "character", "label": "Character", "datasource": DATASOURCE,
+                 "query": {"query": "label_values(sts_card_reward_score, context)", "refId": "character"},
+                 "definition": "label_values(sts_card_reward_score, context)", "refresh": 2, "sort": 1}
     return {"uid": "sts-training", "title": "Slay the Spire 2 training", "tags": ["slay-the-spire"],
             "timezone": "browser", "refresh": "30s", "schemaVersion": 41, "version": 1, "editable": True,
             "time": {"from": "now-6h", "to": "now"}, "panels": layout.panels,
-            "templating": {"list": [smoothing]}, "annotations": {"list": []}}
+            "templating": {"list": [smoothing, character]}, "annotations": {"list": []}}
 
 
 if __name__ == "__main__":

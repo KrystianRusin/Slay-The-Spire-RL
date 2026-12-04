@@ -2,7 +2,7 @@
 the counters each run's result adds to (sts2/metrics.py)."""
 import copy
 
-from sts2.metrics import FightTracker, report_episode
+from sts2.metrics import CARD_REWARD, SKIP, FightTracker, card_reward_choice, report_episode
 from tests.conftest import load_sts2
 from tests.test_sts2_actor import ScriptedHost, actor, chosen, game_over  # noqa: F401 - fixtures
 from environment.run_env import play_run
@@ -10,10 +10,14 @@ from sts2.env import END_TURN, OPTION_BASE
 
 
 class RecordingStats:
-    """Stands in for StatsReporter: keeps what was added."""
+    """Stands in for StatsReporter: keeps what was added and chosen."""
 
     def __init__(self):
         self.counters = {}
+        self.choices = []
+
+    def choose(self, name, context, chosen, options):
+        self.choices.append((name, context, chosen, options))
 
     def add(self, name, labels=None, value=1.0):
         key = (name, tuple(sorted((labels or {}).items())))
@@ -107,3 +111,58 @@ def test_a_victory_isnt_a_death():
                            "steps": 1500, "reward": 90.0})
 
     assert not any(name == "sts_deaths_total" for name, _ in stats.counters)
+
+
+# Card rewards.
+
+def reward_offer():
+    state = copy.deepcopy(load_sts2("card_reward"))
+    return state, [c["name"].rstrip("+") for c in state["cards"]]
+
+
+def test_picking_a_reward_card_is_a_choice_among_the_cards_and_skip():
+    state, names = reward_offer()
+    picked = state["cards"][1]
+
+    chosen, options = card_reward_choice(state, {"cmd": "action", "action": "select_card_reward",
+                                                 "args": {"card_index": picked["index"]}})
+
+    assert chosen == picked["name"].rstrip("+")
+    assert options == [*names, SKIP]
+
+
+def test_skipping_a_reward_chooses_skip():
+    state, _ = reward_offer()
+
+    chosen, _ = card_reward_choice(state, {"cmd": "action", "action": "skip_card_reward"})
+
+    assert chosen == SKIP
+
+
+def test_without_a_skip_button_skip_isnt_an_option():
+    state, names = reward_offer()
+    state["can_skip"] = False
+
+    _, options = card_reward_choice(state, {"cmd": "action", "action": "select_card_reward",
+                                            "args": {"card_index": state["cards"][0]["index"]}})
+
+    assert options == names
+
+
+def test_other_decisions_arent_card_reward_choices():
+    assert card_reward_choice(load_sts2("shop"), {"cmd": "action", "action": "leave_room"}) is None
+
+
+def test_a_run_records_each_card_reward_it_answers(actor, chosen):  # noqa: F811
+    state, names = reward_offer()
+    chosen += [OPTION_BASE]  # the first card
+    result = play_run(actor, ScriptedHost(state, [game_over()]), "Defect", "seed")
+    assert result["card_choices"] == [(names[0], [*names, SKIP])]
+
+
+def test_a_runs_card_choices_are_reported_under_its_character():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Defect", "outcome": "defeat", "act": 1, "floor": 3, "steps": 20,
+                           "reward": 1.0, "card_choices": [("Zap", ["Zap", "Dualcast", SKIP])]})
+
+    assert stats.choices == [(CARD_REWARD, "Defect", "Zap", ["Zap", "Dualcast", SKIP])]

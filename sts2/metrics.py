@@ -12,10 +12,19 @@ start with sts_; each run's result adds to these counters:
   sts_episodes_reached_act_total{character, act} runs that got to at least act 2, 3...
   sts_deaths_total{encounter, room_type}         defeats, by the fight they happened in
 
+Each card reward is also reported as a choice (the card picked, or Skip, from
+those offered), ranked per character by the coordinator: sts_card_reward_score,
+_offered and _picked{context=character, item=card}.
+
 The sums leave out host_error runs (they didn't really end), so divide them by
 the other outcomes' runs. A run's reward can be negative, but a Prometheus
 counter can only go up, so it is split in two: mean reward = (gain - loss) / runs.
 """
+
+from sts2.env import _card_name
+
+CARD_REWARD = "sts_card_reward"  # the ranking's name
+SKIP = "Skip"  # skipping a card reward, ranked like a card
 
 # Mid-fight decisions that aren't a combat_play payload: choosing cards for an
 # effect (exhaust, discard...). They don't end the fight.
@@ -52,9 +61,34 @@ class FightTracker:
         return " + ".join(sorted(self.enemies))
 
 
+def card_reward_choice(state, command):
+    """(chosen, options) if command answers a card reward in state, else None.
+
+    Skip is an option when the reward can be skipped, and is what's chosen when it is.
+    """
+    if state.get("decision") != "card_reward" or not command:
+        return None
+    cards = state.get("cards") or []
+    options = [_card_name(c) for c in cards]
+    if state.get("can_skip", True):
+        options.append(SKIP)
+    if command.get("action") == "skip_card_reward":
+        chosen = SKIP
+    elif command.get("action") == "select_card_reward":
+        index = (command.get("args") or {}).get("card_index")
+        chosen = next((_card_name(c) for c in cards if c.get("index") == index), None)
+    else:
+        return None
+    # The same card offered twice (it happens) is one option.
+    options = list(dict.fromkeys(options))
+    return (chosen, options) if chosen in options else None
+
+
 def report_episode(stats, result):
     """Add one run's result (play_run's dict, plus "killed_by"/"room_type" for a defeat) to stats."""
     character, outcome = result["character"], result["outcome"]
+    for chosen, options in result.get("card_choices") or []:
+        stats.choose(CARD_REWARD, character, chosen, options)
     who = {"character": character}
     stats.add("sts_episodes_total", {"character": character, "outcome": outcome})
     if outcome == "host_error":

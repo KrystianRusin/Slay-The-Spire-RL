@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"sts/coordinator/gen/stsv1"
+	"sts/coordinator/internal/choices"
 	"sts/coordinator/internal/metrics"
 	"sts/coordinator/internal/rounds"
 	"sts/coordinator/internal/weights"
@@ -21,7 +22,7 @@ import (
 func services(roundSize int) (*ActorAPI, *LearnerAPI, *metrics.Metrics) {
 	w, r, m := weights.NewStore(), rounds.NewStore(roundSize), metrics.New(roundSize)
 	return &ActorAPI{Weights: w, Rounds: r, Metrics: m, LongPoll: time.Second},
-		&LearnerAPI{Weights: w, Rounds: r, Metrics: m}, m
+		&LearnerAPI{Weights: w, Rounds: r, Metrics: m, Choices: choices.New(20)}, m
 }
 
 func publish(t *testing.T, l *LearnerAPI, version int64) {
@@ -139,7 +140,7 @@ func TestMetricsAreServedOverHTTP(t *testing.T) {
 
 func TestAReportAppliesWhatItCanAndCountsTheRest(t *testing.T) {
 	_, _, m := services(1)
-	stats := &StatsAPI{Metrics: m}
+	stats := &StatsAPI{Metrics: m, Choices: choices.New(20)}
 
 	ack, err := stats.ReportStats(context.Background(), &stsv1.StatsReport{
 		Source: "actor-a",
@@ -148,12 +149,16 @@ func TestAReportAppliesWhatItCanAndCountsTheRest(t *testing.T) {
 			{Name: "episodes_total", Value: -1}, // rejected
 		},
 		Gauges: []*stsv1.Stat{{Name: "learner_value_loss", Value: 0.5}},
+		Choices: []*stsv1.Choice{
+			{Name: "cards", Context: "Defect", Chosen: "a", Options: []string{"a", "b"}},
+			{Name: "cards", Context: "Defect", Chosen: "z", Options: []string{"a", "b"}}, // rejected
+		},
 	})
 
-	if err != nil || ack.Accepted != 2 || ack.Rejected != 1 || ack.Error == "" {
-		t.Fatalf("got %+v, %v; want 2 accepted, 1 rejected with a reason", ack, err)
+	if err != nil || ack.Accepted != 3 || ack.Rejected != 2 || ack.Error == "" {
+		t.Fatalf("got %+v, %v; want 3 accepted, 2 rejected with a reason", ack, err)
 	}
-	if got := testutil.ToFloat64(m.Stats.WithLabelValues("rejected")); got != 1 {
-		t.Errorf("rejected stats = %v, want 1", got)
+	if got := testutil.ToFloat64(m.Stats.WithLabelValues("rejected")); got != 2 {
+		t.Errorf("rejected stats = %v, want 2", got)
 	}
 }

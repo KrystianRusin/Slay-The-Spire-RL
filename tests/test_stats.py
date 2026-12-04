@@ -59,6 +59,27 @@ def test_rejected_numbers_are_dropped_not_resent(stack, reporter):
     assert reporter.send() is None  # nothing left to send
 
 
+def test_choices_become_rankings_on_the_coordinators_metrics(stack, reporter):
+    for _ in range(5):
+        reporter.choose("sts_card_reward", "Defect", "Zap", ["Zap", "Dualcast", "Skip"])
+    assert reporter.send().accepted == 5
+
+    def ranked():
+        return 'sts_card_reward_score{context="Defect",item="Zap"}' in stack.coordinator.metrics()
+
+    eventually(ranked, "the coordinator never published the ranking")  # it refits every 0.1 s in tests
+    metrics = stack.coordinator.metrics()
+    zap, dualcast = (metrics[f'sts_card_reward_score{{context="Defect",item="{card}"}}'] for card in ("Zap", "Dualcast"))
+    assert zap > 0.5 > dualcast
+    assert metrics['sts_card_reward_picked{context="Defect",item="Zap"}'] == 5
+    assert metrics['sts_card_reward_offered{context="Defect",item="Dualcast"}'] == 5
+
+
+def test_a_choice_not_among_its_options_is_rejected(stack, reporter):
+    reporter.choose("sts_card_reward", "Defect", "Zap", ["Dualcast", "Skip"])
+    assert reporter.send().rejected == 1
+
+
 def test_the_learner_reports_its_training_numbers_after_a_round(stack, observation_space):
     stack.start_coordinator()
     learner_stats = StatsReporter(stack.address, "learner", send_every=NEVER)

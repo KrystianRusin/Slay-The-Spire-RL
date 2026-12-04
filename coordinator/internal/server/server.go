@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"sts/coordinator/gen/stsv1"
+	"sts/coordinator/internal/choices"
 	"sts/coordinator/internal/metrics"
 	"sts/coordinator/internal/rounds"
 	"sts/coordinator/internal/weights"
@@ -72,6 +73,7 @@ type LearnerAPI struct {
 	Weights *weights.Store
 	Rounds  *rounds.Store
 	Metrics *metrics.Metrics
+	Choices *choices.Ranker // told of each new version, to decay older picks
 }
 
 func (l *LearnerAPI) StreamRollouts(req *stsv1.StreamRolloutsRequest, stream stsv1.LearnerAPI_StreamRolloutsServer) error {
@@ -123,6 +125,7 @@ func (l *LearnerAPI) PublishWeights(ctx context.Context, w *stsv1.Weights) (*sts
 		l.Metrics.WeightsVersion.Set(float64(w.Version))
 		l.Metrics.WeightsPublished.Inc()
 		l.Metrics.RoundRollouts.Set(0) // the round for these weights starts empty
+		l.Choices.NewVersion(w.RunId, w.Version)
 		log.Printf("published weights v%d of run %s, %.2f MB", w.Version, w.RunId, float64(len(w.StateDict))/1e6)
 	}
 	return &stsv1.PublishAck{Replaced: replaced}, nil
@@ -136,6 +139,7 @@ func (l *LearnerAPI) CurrentVersion(ctx context.Context, _ *stsv1.CurrentVersion
 type StatsAPI struct {
 	stsv1.UnimplementedStatsAPIServer
 	Metrics *metrics.Metrics
+	Choices *choices.Ranker
 }
 
 // ReportStats applies every number it can and says how many it couldn't. A
@@ -157,6 +161,9 @@ func (s *StatsAPI) ReportStats(ctx context.Context, report *stsv1.StatsReport) (
 	}
 	for _, stat := range report.Gauges {
 		apply(s.Metrics.Reported.Set(stat.Name, stat.Labels, stat.Value))
+	}
+	for _, choice := range report.Choices {
+		apply(s.Choices.Record(choice.Name, choice.Context, choice.Chosen, choice.Options))
 	}
 	s.Metrics.Stats.WithLabelValues("accepted").Add(float64(ack.Accepted))
 	s.Metrics.Stats.WithLabelValues("rejected").Add(float64(ack.Rejected))
