@@ -36,12 +36,20 @@ type round struct {
 	actors   map[string]bool
 }
 
+// Why a rollout was refused, as a short fixed name (Result.Reason has the details).
+const (
+	RefusedNoMasks = "no_masks"
+	RefusedStale   = "stale"
+	RefusedFull    = "full"
+)
+
 // Result of a submit. A repeat (the same actor again in one round) is
 // accepted but not stored: it's almost always a retry after a lost ack.
 type Result struct {
 	Accepted bool
 	Repeat   bool
-	Reason   string // why it was refused
+	Refusal  string // one of the Refused... names, when refused
+	Reason   string // why it was refused, for people
 	Held     int    // rollouts in the round after this one
 	Complete bool   // this one filled the round
 }
@@ -85,14 +93,14 @@ func (s *Store) Submit(r *stsv1.Rollout) (Result, error) {
 
 	if r.ActionMasks == nil {
 		// log_probs only mean something with the masks they were computed over.
-		return Result{Reason: "rollout has no action masks"}, nil
+		return Result{Refusal: RefusedNoMasks, Reason: "rollout has no action masks"}, nil
 	}
 	if s.accepting == nil {
 		return Result{}, ErrNoWeights
 	}
 	made := Weights{r.RunId, r.PolicyVersion}
 	if made != *s.accepting {
-		return Result{Reason: fmt.Sprintf("stale: made with %s, the round is for %s", made, s.accepting)}, nil
+		return Result{Refusal: RefusedStale, Reason: fmt.Sprintf("stale: made with %s, the round is for %s", made, s.accepting)}, nil
 	}
 	rd := s.rounds[made]
 	if rd == nil {
@@ -104,7 +112,7 @@ func (s *Store) Submit(r *stsv1.Rollout) (Result, error) {
 			Reason: fmt.Sprintf("already holding this actor's rollout for v%d", made.Version)}, nil
 	}
 	if len(rd.rollouts) >= s.size {
-		return Result{Reason: fmt.Sprintf("round for v%d is already full", made.Version)}, nil
+		return Result{Refusal: RefusedFull, Reason: fmt.Sprintf("round for v%d is already full", made.Version)}, nil
 	}
 	rd.actors[r.ActorId] = true
 	rd.rollouts = append(rd.rollouts, r)

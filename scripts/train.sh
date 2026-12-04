@@ -15,6 +15,9 @@
 #   run/train/compose.yaml    a copy of compose.yaml taken whenever the images are
 #                             built, so the services always match the frozen images
 #                             even while compose.yaml changes in the working tree
+#   run/train/monitoring      the same for the Prometheus/Grafana config and dashboard
+#   GRAFANA_PORT=3001         its dashboard, next to the dev stack's on 3000
+#   PROMETHEUS_PORT=9091
 # so `docker compose up --build ...` for development starts a separate stack
 # (project sts2, tag dev, ./run) next to it.
 #
@@ -25,7 +28,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export STS2_TAG=train STS2_RUN_DIR=./run/train
+export STS2_TAG=train STS2_RUN_DIR=./run/train STS2_MONITORING_DIR=./run/train/monitoring
+export GRAFANA_PORT=${GRAFANA_PORT:-3001} PROMETHEUS_PORT=${PROMETHEUS_PORT:-9091}
 export NUM_ACTORS=${NUM_ACTORS:-8}
 FROZEN_COMPOSE=run/train/compose.yaml
 # --project-directory . keeps the relative paths in the copy (./run, build
@@ -36,6 +40,7 @@ COMPOSE=(docker compose -p sts2-train -f "$FROZEN_COMPOSE" --project-directory .
 build_frozen() {
   mkdir -p run/train
   cp compose.yaml "$FROZEN_COMPOSE"
+  rm -rf run/train/monitoring && cp -r monitoring run/train/monitoring
   "${COMPOSE[@]}" build learner coordinator
 }
 
@@ -47,6 +52,9 @@ case "${1:-}" in
     fi
     "${COMPOSE[@]}" up -d learner actor
     echo "Training with $NUM_ACTORS actors. Follow it with: scripts/train.sh logs"
+    if [[ -d run/train/monitoring ]]; then
+      echo "Dashboard: http://localhost:$GRAFANA_PORT"
+    fi
     ;;
   update)
     build_frozen

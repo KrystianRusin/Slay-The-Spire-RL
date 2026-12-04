@@ -77,6 +77,9 @@ docker compose logs -f learner
 # Or train in a frozen, separate stack that keeps running while you develop
 NUM_ACTORS=8 scripts/train.sh start      # also: status, logs, update, stop
 
+# Dashboard (Grafana, starts with the actors): http://localhost:3000
+# (the scripts/train.sh stack's is on http://localhost:3001)
+
 # Watch the trained policy play the real game (mod setup in the runbook)
 docker compose run --rm live
 ```

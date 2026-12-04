@@ -247,6 +247,27 @@ def test_more_than_one_learner_is_unimplemented(coordinator):
     assert error.value.code() == grpc.StatusCode.UNIMPLEMENTED
 
 
+# Metrics.
+
+def test_metrics_count_rollouts_and_rounds(start, rollout):
+    running, actors, learner = start(round_size=1)
+    learner.PublishWeights(weights(4, "run-a"))
+    actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 3))  # stale
+    actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 4))  # fills the round
+    stream(learner, version=4)
+    learner.AckRound(pb.AckRoundRequest(run_id="run-a", policy_version=4))
+
+    metrics = running.metrics()
+
+    assert metrics['coordinator_rollouts_total{result="accepted"}'] == 1
+    assert metrics['coordinator_rollouts_total{result="refused_stale"}'] == 1
+    assert metrics['coordinator_rollouts_total{result="refused_full"}'] == 0
+    assert metrics["coordinator_rounds_completed_total"] == 1
+    assert metrics["coordinator_rounds_acked_total"] == 1
+    assert metrics["coordinator_weights_version"] == 4
+    assert metrics["coordinator_round_size"] == 1
+
+
 def test_it_stops_cleanly_on_sigterm(coordinator):
     running, _, _ = coordinator
 

@@ -1,0 +1,9 @@
+# Prometheus scrapes one target: the coordinator, which reports for the whole
+# system (actors and the learner send their numbers to it over gRPC).
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: coordinator
+    static_configs:
+      - targets: ["coordinator:9100"]  # compose gives each service a hostname = its name

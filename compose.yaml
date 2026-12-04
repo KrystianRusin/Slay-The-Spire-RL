@@ -16,6 +16,7 @@
 #      NUM_ACTORS rollouts, and --scale doesn't tell the coordinator.
 #   4. Watch the trained policy play the real game (mod setup: docs/runbook.md):
 #        docker compose run --rm live
+#   5. The dashboard (Grafana, started with the actors): http://localhost:3000
 #
 # A long training run can go on while you develop: scripts/train.sh runs this
 # same file as a separate project (sts2-train) with its own frozen image tag
@@ -55,6 +56,7 @@ services:
     restart: unless-stopped        # holds nothing on disk yet; the learner re-publishes its weights to it
     environment:
       COORDINATOR_PORT: "50052"
+      COORDINATOR_METRICS_PORT: "9100"           # /metrics, scraped by prometheus
       COORDINATOR_ROUND_SIZE: ${NUM_ACTORS:-1}  # rollouts per training round: one per actor
 
   sts2-build:
@@ -102,9 +104,11 @@ services:
       OMP_NUM_THREADS: "1"
     deploy:
       replicas: ${NUM_ACTORS:-1}
-    depends_on:  # so `up actor` brings up the whole stack
+    depends_on:  # so `up actor` brings up the whole stack, monitoring included
       - learner
       - coordinator
+      - prometheus
+      - grafana
 
   learner:
     <<: *sts2-runtime
@@ -120,6 +124,45 @@ services:
       LEARNER_CHECKPOINT_DIR: /learner/checkpoints
       LEARNER_N_STEPS: ${LEARNER_N_STEPS:-}         # shorter rollouts for quick test runs
 
+  prometheus:
+    # Scrapes the coordinator's /metrics every 5 s and keeps the history. Its
+    # data is in a named volume, so it outlives `docker compose down` (only
+    # `down -v` deletes it). No time limit on how long it's kept: a whole
+    # training run stays, up to the size cap (a run is a few MB a day).
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.size=20GB
+    volumes:
+      - ${STS2_MONITORING_DIR:-./monitoring}/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - 127.0.0.1:${PROMETHEUS_PORT:-9090}:9090   # only from this machine
+    restart: unless-stopped
+
+  grafana:
+    # The dashboard, at http://localhost:3000. Its data source and dashboard are
+    # loaded from monitoring/grafana at startup, so it keeps nothing of its own.
+    # No login: it only listens on this machine.
+    image: grafana/grafana:12.1.1
+    depends_on:
+      - prometheus
+    volumes:
+      - ${STS2_MONITORING_DIR:-./monitoring}/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ${STS2_MONITORING_DIR:-./monitoring}/grafana/dashboards:/etc/grafana/dashboards:ro
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/training.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      - 127.0.0.1:${GRAFANA_PORT:-3000}:3000
+    restart: unless-stopped
+
   live:
     # The trained policy plays the real, rendered game, through the STS2MCP mod
     # on localhost:15526 (see docs/runbook.md). Host networking, so localhost
@@ -133,3 +176,6 @@ services:
     volumes:
       - ${STS2_RUN_DIR:-./run}/sts2-learner:/learner:ro
       - ./run/sts2-host:/sts2-host:ro
+
+volumes:
+  prometheus-data:   # named per compose project: sts2_prometheus-data, sts2-train_prometheus-data

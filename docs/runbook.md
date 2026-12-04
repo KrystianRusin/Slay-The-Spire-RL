@@ -63,6 +63,22 @@ docker compose logs -t --since 2m learner          # -t adds timestamps; --since
 tail -f run/sts2-actors/*/episodes.jsonl          # one line per finished run: character, floor, reward
 ```
 
+### The dashboard
+
+Prometheus and Grafana start with the actors. Open **http://localhost:3000**
+(no login): the "Slay the Spire 2 training" dashboard is the home page.
+Prometheus scrapes only the coordinator (`coordinator:9100/metrics`); its own
+UI is at http://localhost:9090 for trying queries.
+
+```bash
+curl -s localhost:9090/api/v1/targets | grep -o '"health":"[a-z]*"'   # "up" = it reaches the coordinator
+```
+
+The history lives in the Docker volume `sts2_prometheus-data`: it survives
+`docker compose down` and restarts. `docker compose down -v` deletes it.
+The dashboard is `monitoring/grafana/dashboards/training.json`; edit that file,
+not the UI (UI edits are lost when Grafana is recreated).
+
 ### What healthy looks like
 
 | Log line | What to check |
@@ -117,6 +133,11 @@ scripts/train.sh watch      # its newest policy plays the real game (section 5);
 scripts/train.sh update     # rebuild the frozen image from your current code and restart on it
 scripts/train.sh stop
 ```
+
+Its dashboard is at http://localhost:3001 (Prometheus on 9091), so it doesn't
+clash with the dev stack's. Its history is in the volume
+`sts2-train_prometheus-data`, and `update` freezes the monitoring config
+(`run/train/monitoring`) along with the images.
 
 - Pipeline work (RPC, coordinator, learner plumbing) doesn't touch the
   weights: when it's done, `update` moves training onto it and resumes.

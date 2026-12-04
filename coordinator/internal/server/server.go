@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"sts/coordinator/gen/stsv1"
+	"sts/coordinator/internal/metrics"
 	"sts/coordinator/internal/rounds"
 	"sts/coordinator/internal/weights"
 )
@@ -22,6 +23,7 @@ type ActorAPI struct {
 	stsv1.UnimplementedActorAPIServer
 	Weights *weights.Store
 	Rounds  *rounds.Store
+	Metrics *metrics.Metrics
 	// The longest a GetWeights call is held open before answering "not yet".
 	LongPoll time.Duration
 }
@@ -42,17 +44,23 @@ func (a *ActorAPI) SubmitRollout(ctx context.Context, r *stsv1.Rollout) (*stsv1.
 	result, err := a.Rounds.Submit(r)
 	if errors.Is(err, rounds.ErrNoWeights) {
 		// Just restarted: the learner republishes within seconds, and the actor retries on UNAVAILABLE.
+		a.Metrics.Rollouts.WithLabelValues(metrics.ResultNoWeights).Inc()
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	switch {
 	case !result.Accepted:
+		a.Metrics.Rollouts.WithLabelValues(metrics.Refused(result.Refusal)).Inc()
 		log.Printf("REFUSED rollout from actor %s: %s", r.ActorId, result.Reason)
 	case result.Repeat:
+		a.Metrics.Rollouts.WithLabelValues(metrics.ResultRepeat).Inc()
 		log.Printf("repeat rollout from actor %s for v%d, already held; not stored", r.ActorId, r.PolicyVersion)
 	default:
+		a.Metrics.Rollouts.WithLabelValues(metrics.ResultAccepted).Inc()
+		a.Metrics.RoundRollouts.Set(float64(result.Held))
 		log.Printf("rollout from actor %s for v%d: %d steps, %.1f MB, round %d/%d",
 			r.ActorId, r.PolicyVersion, r.NSteps, float64(proto.Size(r))/1e6, result.Held, a.Rounds.Size())
 		if result.Complete {
+			a.Metrics.RoundsCompleted.Inc()
 			log.Printf("round for v%d complete", r.PolicyVersion)
 		}
 	}
@@ -63,6 +71,7 @@ type LearnerAPI struct {
 	stsv1.UnimplementedLearnerAPIServer
 	Weights *weights.Store
 	Rounds  *rounds.Store
+	Metrics *metrics.Metrics
 }
 
 func (l *LearnerAPI) StreamRollouts(req *stsv1.StreamRolloutsRequest, stream stsv1.LearnerAPI_StreamRolloutsServer) error {
@@ -95,6 +104,10 @@ func (l *LearnerAPI) StreamRollouts(req *stsv1.StreamRolloutsRequest, stream sts
 func (l *LearnerAPI) AckRound(ctx context.Context, req *stsv1.AckRoundRequest) (*stsv1.AckRoundReply, error) {
 	w := rounds.Weights{RunID: req.RunId, Version: req.PolicyVersion}
 	deleted := l.Rounds.Ack(w)
+	// Counted even if the round was already gone (a repeated ack): either way
+	// the learner is alive and past that round.
+	l.Metrics.RoundsAcked.Inc()
+	l.Metrics.LastAck.SetToCurrentTime()
 	log.Printf("learner acked the round for v%d (deleted=%v)", w.Version, deleted)
 	return &stsv1.AckRoundReply{Deleted: deleted}, nil
 }
@@ -107,6 +120,9 @@ func (l *LearnerAPI) PublishWeights(ctx context.Context, w *stsv1.Weights) (*sts
 	replaced := l.Weights.Publish(w)
 	l.Rounds.AcceptFor(rounds.Weights{RunID: w.RunId, Version: w.Version})
 	if replaced {
+		l.Metrics.WeightsVersion.Set(float64(w.Version))
+		l.Metrics.WeightsPublished.Inc()
+		l.Metrics.RoundRollouts.Set(0) // the round for these weights starts empty
 		log.Printf("published weights v%d of run %s, %.2f MB", w.Version, w.RunId, float64(len(w.StateDict))/1e6)
 	}
 	return &stsv1.PublishAck{Replaced: replaced}, nil

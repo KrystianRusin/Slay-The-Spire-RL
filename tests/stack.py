@@ -9,6 +9,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -30,11 +31,12 @@ class Coordinator:
         self.process = subprocess.Popen(
             [COORDINATOR_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             env={**os.environ, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
-                 "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS)})
+                 "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS),
+                 "COORDINATOR_METRICS_PORT": "0"})  # a free port, so tests can run several at once
         line = self.process.stdout.readline()
-        match = re.search(r"listening on port (\d+)", line)
+        match = re.search(r"listening on port (\d+), metrics on port (\d+)", line)
         assert match, line
-        self.port = int(match.group(1))
+        self.port, self.metrics_port = int(match.group(1)), int(match.group(2))
         self.address = f"localhost:{self.port}"
         # Read its log as it comes: a pipe nobody reads fills up, and then the
         # coordinator blocks on its next log line.
@@ -45,6 +47,13 @@ class Coordinator:
     def _read_log(self):
         for line in self.process.stdout:
             self.log.append(line)
+
+    def metrics(self):
+        """Its /metrics page, as {'name{labels}': value}."""
+        with urllib.request.urlopen(f"http://localhost:{self.metrics_port}/metrics", timeout=5) as response:
+            lines = response.read().decode().splitlines()
+        return {name: float(value) for name, value in
+                (line.rsplit(" ", 1) for line in lines if line and not line.startswith("#"))}
 
     def logged(self, text):
         return sum(text in line for line in self.log)

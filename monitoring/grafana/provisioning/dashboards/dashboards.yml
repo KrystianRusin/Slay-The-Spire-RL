@@ -1,0 +1,10 @@
+# Grafana loads every dashboard JSON in /etc/grafana/dashboards at startup
+# (monitoring/grafana/dashboards in the repo). Edit the JSON, not the UI:
+# changes made in the UI are lost when the container is recreated.
+apiVersion: 1
+
+providers:
+  - name: sts
+    type: file
+    options:
+      path: /etc/grafana/dashboards

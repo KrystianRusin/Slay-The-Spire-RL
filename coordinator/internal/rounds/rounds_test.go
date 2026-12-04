@@ -33,10 +33,13 @@ func submit(t *testing.T, s *Store, r *stsv1.Rollout) Result {
 	return result
 }
 
-func refused(t *testing.T, result Result, reason string) {
+// refused checks that result is a refusal of the given kind (one of the
+// Refused... names), with reason somewhere in its message.
+func refused(t *testing.T, result Result, kind, reason string) {
 	t.Helper()
-	if result.Accepted || !strings.Contains(result.Reason, reason) {
-		t.Fatalf("got accepted=%v reason=%q; want refused with %q", result.Accepted, result.Reason, reason)
+	if result.Accepted || result.Refusal != kind || !strings.Contains(result.Reason, reason) {
+		t.Fatalf("got accepted=%v refusal=%q reason=%q; want refused as %q with %q",
+			result.Accepted, result.Refusal, result.Reason, kind, reason)
 	}
 }
 
@@ -65,14 +68,14 @@ func TestARolloutForTheOpenRoundIsAccepted(t *testing.T) {
 func TestARolloutFromAnotherVersionIsRefusedAsStale(t *testing.T) {
 	s := openStore(2)
 
-	refused(t, submit(t, s, rollout("a", Weights{"run-a", 6})), "stale: made with v6 of run run-a")
+	refused(t, submit(t, s, rollout("a", Weights{"run-a", 6})), RefusedStale, "stale: made with v6 of run run-a")
 }
 
 func TestARolloutFromAnotherTrainingRunIsRefusedAsStale(t *testing.T) {
 	s := openStore(2)
 
 	// Same version number, other weights: a fresh start counts from 0 again.
-	refused(t, submit(t, s, rollout("a", Weights{"run-old", 7})), "stale: made with v7 of run run-old")
+	refused(t, submit(t, s, rollout("a", Weights{"run-old", 7})), RefusedStale, "stale: made with v7 of run run-old")
 }
 
 func TestARolloutWithoutActionMasksIsRefused(t *testing.T) {
@@ -80,7 +83,7 @@ func TestARolloutWithoutActionMasksIsRefused(t *testing.T) {
 	r := rollout("a", v7)
 	r.ActionMasks = nil
 
-	refused(t, submit(t, s, r), "no action masks")
+	refused(t, submit(t, s, r), RefusedNoMasks, "no action masks")
 }
 
 func TestAFullRoundRefusesAnotherActor(t *testing.T) {
@@ -89,7 +92,7 @@ func TestAFullRoundRefusesAnotherActor(t *testing.T) {
 		t.Fatal("one rollout should complete a round of one")
 	}
 
-	refused(t, submit(t, s, rollout("b", v7)), "already full")
+	refused(t, submit(t, s, rollout("b", v7)), RefusedFull, "already full")
 }
 
 func TestASecondRolloutFromAnActorIsAcceptedButNotStored(t *testing.T) {
@@ -120,7 +123,7 @@ func TestPublishingTheNextVersionMovesActorsToItsRound(t *testing.T) {
 
 	s.AcceptFor(v8)
 
-	refused(t, submit(t, s, rollout("a", v7)), "stale")
+	refused(t, submit(t, s, rollout("a", v7)), RefusedStale, "stale")
 	if !submit(t, s, rollout("a", v8)).Accepted {
 		t.Fatal("the v8 rollout should go into the new round")
 	}

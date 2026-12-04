@@ -5,14 +5,19 @@
 // weights here, and actors long-poll for them, so the learner sends the weights
 // once however many actors there are.
 //
+// It also serves Prometheus metrics over HTTP at /metrics (internal/metrics).
+//
 // Env: COORDINATOR_PORT [50052; 0 picks a free port], COORDINATOR_LONG_POLL_SECONDS [30],
-// COORDINATOR_ROUND_SIZE [1]: rollouts per round, one per actor.
+// COORDINATOR_ROUND_SIZE [1]: rollouts per round, one per actor,
+// COORDINATOR_METRICS_PORT [9100; 0 picks a free port].
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -22,6 +27,7 @@ import (
 	"google.golang.org/grpc"
 
 	"sts/coordinator/gen/stsv1"
+	"sts/coordinator/internal/metrics"
 	"sts/coordinator/internal/rounds"
 	"sts/coordinator/internal/server"
 	"sts/coordinator/internal/weights"
@@ -52,19 +58,34 @@ func main() {
 		log.Fatalf("COORDINATOR_ROUND_SIZE must be a positive number, got %q", os.Getenv("COORDINATOR_ROUND_SIZE"))
 	}
 
+	metricsPort := envOr("COORDINATOR_METRICS_PORT", "9100")
+
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		log.Fatalf("listen on port %s: %v", port, err)
 	}
+	metricsListener, err := net.Listen("tcp", ":"+metricsPort)
+	if err != nil {
+		log.Fatalf("listen on metrics port %s: %v", metricsPort, err)
+	}
 
-	weightStore, roundStore := weights.NewStore(), rounds.NewStore(roundSize)
+	weightStore, roundStore, stats := weights.NewStore(), rounds.NewStore(roundSize), metrics.New(roundSize)
 	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxMessageBytes), grpc.MaxSendMsgSize(maxMessageBytes))
 	stsv1.RegisterActorAPIServer(grpcServer, &server.ActorAPI{
 		Weights:  weightStore,
 		Rounds:   roundStore,
+		Metrics:  stats,
 		LongPoll: time.Duration(longPollSeconds * float64(time.Second)),
 	})
-	stsv1.RegisterLearnerAPIServer(grpcServer, &server.LearnerAPI{Weights: weightStore, Rounds: roundStore})
+	stsv1.RegisterLearnerAPIServer(grpcServer, &server.LearnerAPI{Weights: weightStore, Rounds: roundStore, Metrics: stats})
+
+	// Metrics are served on their own goroutine: gRPC's Serve below blocks this one.
+	metricsServer := &http.Server{}
+	go func() {
+		if err := stats.Serve(metricsServer, metricsListener); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve metrics: %v", err)
+		}
+	}()
 
 	// Stop cleanly on Ctrl-C or `docker stop` (SIGTERM). Serve below blocks, so
 	// the signal is waited for on a separate goroutine.
@@ -73,11 +94,13 @@ func main() {
 	go func() {
 		received := <-signals
 		log.Printf("got %v, stopping", received)
+		metricsServer.Close()
 		grpcServer.Stop()
 	}()
 
 	// The real port, so a test that asked for port 0 can read which one it got.
-	fmt.Printf("coordinator: listening on port %d, %d rollouts per round\n", listener.Addr().(*net.TCPAddr).Port, roundSize)
+	fmt.Printf("coordinator: listening on port %d, metrics on port %d, %d rollouts per round\n",
+		listener.Addr().(*net.TCPAddr).Port, metricsListener.Addr().(*net.TCPAddr).Port, roundSize)
 	if err := grpcServer.Serve(listener); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
