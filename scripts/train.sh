@@ -44,9 +44,13 @@ build_frozen() {
   "${COMPOSE[@]}" build learner coordinator
 }
 
+# The folders the containers mount. Made here, as you, before anything starts:
+# a folder Docker has to create for a mount is owned by root, and the
+# containers (running as you) then can't write to it.
+mkdir -p run/train/sts2-actors run/train/sts2-learner
+
 case "${1:-}" in
   start)
-    mkdir -p run/train/sts2-actors run/train/sts2-learner
     if ! docker image inspect sts2-game:train >/dev/null 2>&1 || [[ ! -f "$FROZEN_COMPOSE" ]]; then
       build_frozen
     fi
