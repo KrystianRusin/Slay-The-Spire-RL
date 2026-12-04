@@ -136,3 +136,24 @@ func TestMetricsAreServedOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestAReportAppliesWhatItCanAndCountsTheRest(t *testing.T) {
+	_, _, m := services(1)
+	stats := &StatsAPI{Metrics: m}
+
+	ack, err := stats.ReportStats(context.Background(), &stsv1.StatsReport{
+		Source: "actor-a",
+		Counters: []*stsv1.Stat{
+			{Name: "episodes_total", Labels: map[string]string{"character": "Defect"}, Value: 1},
+			{Name: "episodes_total", Value: -1}, // rejected
+		},
+		Gauges: []*stsv1.Stat{{Name: "learner_value_loss", Value: 0.5}},
+	})
+
+	if err != nil || ack.Accepted != 2 || ack.Rejected != 1 || ack.Error == "" {
+		t.Fatalf("got %+v, %v; want 2 accepted, 1 rejected with a reason", ack, err)
+	}
+	if got := testutil.ToFloat64(m.Stats.WithLabelValues("rejected")); got != 1 {
+		t.Errorf("rejected stats = %v, want 1", got)
+	}
+}

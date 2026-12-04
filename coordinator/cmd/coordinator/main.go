@@ -78,6 +78,7 @@ func main() {
 		LongPoll: time.Duration(longPollSeconds * float64(time.Second)),
 	})
 	stsv1.RegisterLearnerAPIServer(grpcServer, &server.LearnerAPI{Weights: weightStore, Rounds: roundStore, Metrics: stats})
+	stsv1.RegisterStatsAPIServer(grpcServer, &server.StatsAPI{Metrics: stats})
 
 	// Metrics are served on their own goroutine: gRPC's Serve below blocks this one.
 	metricsServer := &http.Server{}

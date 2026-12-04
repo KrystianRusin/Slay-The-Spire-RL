@@ -1,0 +1,71 @@
+"""What an actor reports about its runs, for the training dashboard.
+
+The coordinator only passes numbers on to Prometheus, so everything about the
+game (characters, acts, which fight ended a run) is decided here. Metric names
+start with sts_; each run's result adds to these counters:
+
+  sts_episodes_total{character, outcome}         runs finished: victory, defeat, cut_off, host_error
+  sts_episode_floor_sum{character}               floors reached, summed (divide by runs for the mean)
+  sts_episode_reward_gain_sum{character}         rewards of runs that ended above 0, summed
+  sts_episode_reward_loss_sum{character}         minus the rewards of runs that ended below 0, summed
+  sts_episode_steps_sum{character}               decisions, summed
+  sts_episodes_reached_act_total{character, act} runs that got to at least act 2, 3...
+  sts_deaths_total{encounter, room_type}         defeats, by the fight they happened in
+
+The sums leave out host_error runs (they didn't really end), so divide them by
+the other outcomes' runs. A run's reward can be negative, but a Prometheus
+counter can only go up, so it is split in two: mean reward = (gain - loss) / runs.
+"""
+
+# Mid-fight decisions that aren't a combat_play payload: choosing cards for an
+# effect (exhaust, discard...). They don't end the fight.
+MID_FIGHT_DECISIONS = {"card_select"}
+
+
+class FightTracker:
+    """Remembers the enemies of the fight in progress, so a defeat can name it.
+
+    The game-over payload says nothing about the fight, so see() is shown every
+    payload before it, and remembers each enemy that appeared since the fight began.
+    """
+
+    def __init__(self):
+        self.enemies = set()
+        self.room_type = None
+        self.in_fight = False
+
+    def see(self, state):
+        decision = state.get("decision")
+        if decision == "combat_play":
+            if not self.in_fight:
+                self.enemies = set()
+                self.in_fight = True
+            self.enemies.update(e["name"] for e in state.get("enemies") or [] if e.get("name"))
+            self.room_type = (state.get("context") or {}).get("room_type")
+        elif decision not in MID_FIGHT_DECISIONS:
+            self.in_fight = False
+
+    def encounter(self):
+        """The fight in progress, e.g. "Cultist + Jaw Worm", or None outside a fight."""
+        if not self.in_fight or not self.enemies:
+            return None
+        return " + ".join(sorted(self.enemies))
+
+
+def report_episode(stats, result):
+    """Add one run's result (play_run's dict, plus "killed_by"/"room_type" for a defeat) to stats."""
+    character, outcome = result["character"], result["outcome"]
+    who = {"character": character}
+    stats.add("sts_episodes_total", {"character": character, "outcome": outcome})
+    if outcome == "host_error":
+        return
+    stats.add("sts_episode_floor_sum", who, result.get("floor") or 0)
+    reward = result.get("reward") or 0.0
+    stats.add("sts_episode_reward_gain_sum", who, max(reward, 0.0))
+    stats.add("sts_episode_reward_loss_sum", who, max(-reward, 0.0))
+    stats.add("sts_episode_steps_sum", who, result.get("steps") or 0)
+    for act in range(2, (result.get("act") or 1) + 1):
+        stats.add("sts_episodes_reached_act_total", {"character": character, "act": str(act)})
+    if outcome == "defeat":
+        stats.add("sts_deaths_total", {"encounter": result.get("killed_by") or "outside a fight",
+                                       "room_type": result.get("room_type") or "unknown"})

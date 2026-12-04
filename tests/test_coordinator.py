@@ -235,7 +235,10 @@ def test_a_stream_waits_for_the_round_to_fill(coordinator, rollout):
     with pytest.raises(grpc.RpcError) as error:
         stream(learner, timeout=0.5)  # only 1 of 2 is in
 
-    assert error.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+    # Still waiting when the deadline passed. Which code says so is a race: the
+    # client's own timer (DEADLINE_EXCEEDED), or the coordinator seeing the
+    # client hang up and answering first (CANCELLED).
+    assert error.value.code() in (grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.CANCELLED)
 
 
 def test_more_than_one_learner_is_unimplemented(coordinator):

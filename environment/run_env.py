@@ -20,6 +20,7 @@ from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.policy import TrainingConfig, make_model
 from sts2.env import Sts2Env
 from sts2.host import Host, HostError
+from sts2.metrics import FightTracker, report_episode
 from sts2.vocab import CHARACTERS
 
 # A run that hasn't ended after this many decisions is cut off: a policy that
@@ -150,12 +151,14 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     if state.get("type") == "error":
         raise HostError(f"start_run failed: {state.get('message')}")
     actor.begin_run(character, ascension, state)
+    fight = FightTracker()
     refusals = 0
     outcome = "cut_off"
     while actor.episode_steps < MAX_RUN_STEPS:
         if actor.env.is_done(actor.env.state):
             outcome = "victory" if actor.env.state.get("victory") else "defeat"
             break
+        fight.see(actor.env.state)
         action, command = actor.decide()
         if command is None:
             actor.internal()
@@ -174,13 +177,18 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     state = actor.env.state or {}
     act_reached = state.get("act") or (state.get("context") or {}).get("act")
     floor = state.get("floor") or (state.get("context") or {}).get("floor")
-    return {"character": character, "seed": seed, "outcome": outcome, "act": act_reached, "floor": floor,
-            "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
-            "seconds": round(time.monotonic() - started, 1)}
+    result = {"character": character, "seed": seed, "outcome": outcome, "act": act_reached, "floor": floor,
+              "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
+              "seconds": round(time.monotonic() - started, 1)}
+    if outcome == "defeat":
+        # The fight still in progress when the game ended (None: died outside one).
+        result["killed_by"] = fight.encounter()
+        result["room_type"] = fight.room_type if result["killed_by"] else None
+    return result
 
 
 def run_environment(env_id, experience_queue, config=None, initial_state_dict=None, next_weights=None,
-                    make_host=None, ascension=0, episode_log=None, rng=None):
+                    make_host=None, ascension=0, episode_log=None, rng=None, stats=None, policy_version=None):
     """Play runs forever, filling rollouts and handing them to experience_queue.
 
     config is the TrainingConfig to build the policy from (the learner's, sent
@@ -189,7 +197,10 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
     given, is called after each rollout is handed off and returns the
     state_dict to play the next one with. make_host builds a fresh Host per
     run. episode_log, if given, is a path each run's result is appended to as
-    one JSON line.
+    one JSON line. stats, if given, is a StatsReporter (rpc/stats.py) each run's
+    result is reported to. policy_version, if given, returns the version of the
+    weights being played, recorded with each run (the version playing when it
+    ended: a run can span a weights change).
     """
     config = config or TrainingConfig()
     rng = rng or random.Random()
@@ -244,10 +255,15 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
             if host is not None:
                 host.close()
         result["episode"] = episode
+        result["time"] = round(time.time(), 1)
+        if policy_version is not None:
+            result["policy_version"] = policy_version()
         print(f"Environment {env_id}: episode {episode} {result['outcome']}: {character} "
               f"act={result.get('act')} floor={result.get('floor')} reward={result['reward']:.1f} "
               f"steps={result['steps']}" + (f" ({result['error']})" if "error" in result else ""), flush=True)
         if episode_log:
             with open(episode_log, "a") as f:
                 f.write(json.dumps(result) + "\n")
+        if stats is not None:
+            report_episode(stats, result)
         episode += 1

@@ -1,0 +1,109 @@
+"""What an actor reports about its runs: the fight a defeat happened in, and
+the counters each run's result adds to (sts2/metrics.py)."""
+import copy
+
+from sts2.metrics import FightTracker, report_episode
+from tests.conftest import load_sts2
+from tests.test_sts2_actor import ScriptedHost, actor, chosen, game_over  # noqa: F401 - fixtures
+from environment.run_env import play_run
+from sts2.env import END_TURN, OPTION_BASE
+
+
+class RecordingStats:
+    """Stands in for StatsReporter: keeps what was added."""
+
+    def __init__(self):
+        self.counters = {}
+
+    def add(self, name, labels=None, value=1.0):
+        key = (name, tuple(sorted((labels or {}).items())))
+        self.counters[key] = self.counters.get(key, 0.0) + value
+
+    def get(self, name, **labels):
+        return self.counters.get((name, tuple(sorted(labels.items()))), 0.0)
+
+
+def combat_with(*names):
+    state = copy.deepcopy(load_sts2("combat_play"))
+    template = state["enemies"][0]
+    state["enemies"] = [{**template, "name": name, "index": i} for i, name in enumerate(names)]
+    return state
+
+
+def test_a_fight_remembers_every_enemy_that_appeared_in_it():
+    fight = FightTracker()
+    fight.see(combat_with("Cultist"))
+    fight.see(combat_with("Cultist", "Jaw Worm"))  # one joined mid-fight
+    assert fight.encounter() == "Cultist + Jaw Worm"
+    assert fight.room_type == "Monster"
+
+
+def test_choosing_cards_mid_fight_doesnt_end_it_but_the_rewards_screen_does():
+    fight = FightTracker()
+    fight.see(combat_with("Cultist"))
+    fight.see(load_sts2("card_select"))
+    assert fight.encounter() == "Cultist"
+    fight.see(load_sts2("card_reward"))
+    assert fight.encounter() is None
+
+
+def test_the_next_fight_starts_fresh():
+    fight = FightTracker()
+    fight.see(combat_with("Cultist"))
+    fight.see(load_sts2("map_select"))
+    fight.see(combat_with("Jaw Worm"))
+    assert fight.encounter() == "Jaw Worm"
+
+
+def test_a_defeat_in_a_fight_names_it(actor, chosen):  # noqa: F811
+    combat = combat_with("Shrinker Beetle")
+    chosen += [END_TURN]
+    result = play_run(actor, ScriptedHost(combat, [game_over()]), "Ironclad", "seed")
+    assert (result["killed_by"], result["room_type"]) == ("Shrinker Beetle", "Monster")
+
+
+def test_a_defeat_outside_a_fight_names_none(actor, chosen):  # noqa: F811
+    chosen += [OPTION_BASE]
+    result = play_run(actor, ScriptedHost(load_sts2("map_select"), [game_over()]), "Ironclad", "seed")
+    assert result["killed_by"] is None and result["room_type"] is None
+
+
+def test_a_run_adds_to_the_episode_counters():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Defect", "outcome": "defeat", "act": 3, "floor": 35, "steps": 900,
+                           "reward": 40.5, "killed_by": "Cultist", "room_type": "Elite"})
+
+    assert stats.get("sts_episodes_total", character="Defect", outcome="defeat") == 1
+    assert stats.get("sts_episode_floor_sum", character="Defect") == 35
+    assert stats.get("sts_episode_reward_gain_sum", character="Defect") == 40.5
+    assert stats.get("sts_episode_reward_loss_sum", character="Defect") == 0
+    assert stats.get("sts_episode_steps_sum", character="Defect") == 900
+    assert stats.get("sts_episodes_reached_act_total", character="Defect", act="2") == 1
+    assert stats.get("sts_episodes_reached_act_total", character="Defect", act="3") == 1
+    assert stats.get("sts_deaths_total", encounter="Cultist", room_type="Elite") == 1
+
+
+def test_a_negative_reward_goes_to_the_loss_sum_so_no_counter_goes_down():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Defect", "outcome": "defeat", "act": 1, "floor": 2, "steps": 30,
+                           "reward": -3.5, "killed_by": "Cultist", "room_type": "Monster"})
+
+    assert stats.get("sts_episode_reward_gain_sum", character="Defect") == 0
+    assert stats.get("sts_episode_reward_loss_sum", character="Defect") == 3.5
+    assert all(value >= 0 for value in stats.counters.values())
+
+
+def test_a_host_error_counts_as_a_run_but_adds_nothing_to_the_sums():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Silent", "outcome": "host_error", "steps": 12, "reward": 3.0})
+
+    assert stats.get("sts_episodes_total", character="Silent", outcome="host_error") == 1
+    assert len(stats.counters) == 1
+
+
+def test_a_victory_isnt_a_death():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Regent", "outcome": "victory", "act": 3, "floor": 50,
+                           "steps": 1500, "reward": 90.0})
+
+    assert not any(name == "sts_deaths_total" for name, _ in stats.counters)

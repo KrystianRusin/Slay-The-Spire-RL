@@ -1,5 +1,5 @@
-// Package server implements the two services in rpc/learner.proto:
-// ActorAPI (called by actors) and LearnerAPI (called by the learner).
+// Package server implements the services in rpc/learner.proto: ActorAPI
+// (called by actors), LearnerAPI (called by the learner) and StatsAPI (both).
 package server
 
 import (
@@ -131,4 +131,38 @@ func (l *LearnerAPI) PublishWeights(ctx context.Context, w *stsv1.Weights) (*sts
 func (l *LearnerAPI) CurrentVersion(ctx context.Context, _ *stsv1.CurrentVersionRequest) (*stsv1.WeightsVersion, error) {
 	version, runID := l.Weights.Version()
 	return &stsv1.WeightsVersion{Version: version, RunId: runID}, nil
+}
+
+type StatsAPI struct {
+	stsv1.UnimplementedStatsAPIServer
+	Metrics *metrics.Metrics
+}
+
+// ReportStats applies every number it can and says how many it couldn't. A
+// bad one never fails the call: the rest of the report still counts.
+func (s *StatsAPI) ReportStats(ctx context.Context, report *stsv1.StatsReport) (*stsv1.StatsAck, error) {
+	ack := &stsv1.StatsAck{}
+	apply := func(err error) {
+		if err == nil {
+			ack.Accepted++
+			return
+		}
+		if ack.Rejected == 0 {
+			ack.Error = err.Error()
+		}
+		ack.Rejected++
+	}
+	for _, stat := range report.Counters {
+		apply(s.Metrics.Reported.Add(stat.Name, stat.Labels, stat.Value))
+	}
+	for _, stat := range report.Gauges {
+		apply(s.Metrics.Reported.Set(stat.Name, stat.Labels, stat.Value))
+	}
+	s.Metrics.Stats.WithLabelValues("accepted").Add(float64(ack.Accepted))
+	s.Metrics.Stats.WithLabelValues("rejected").Add(float64(ack.Rejected))
+	if ack.Rejected > 0 {
+		log.Printf("REJECTED %d of %d stats from %s, first: %s",
+			ack.Rejected, ack.Rejected+ack.Accepted, report.Source, ack.Error)
+	}
+	return ack, nil
 }

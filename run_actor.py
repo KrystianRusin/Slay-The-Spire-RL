@@ -3,6 +3,7 @@
 With COORDINATOR_ADDR set, the actor fetches its starting weights from the
 coordinator, submits each finished rollout back to it over gRPC, and then
 waits there for the learner's next version before playing the next rollout.
+It also reports each run's result to the coordinator for the dashboard.
 Without it, rollouts go to a stand-in that logs and drops them, so the actor
 can be tested with nothing else running.
 
@@ -45,13 +46,21 @@ def main():
     config = TrainingConfig()
     initial_state_dict = None
     next_weights = None
+    stats = None
+    policy_version = None
 
     if coordinator_address:
         # Imported here so the standalone mode doesn't need the generated gRPC code.
         from rpc.client import ActorClient
         from rpc.codec import state_dict_digest
+        from rpc.stats import StatsReporter
 
         sink = ActorClient(coordinator_address, actor_id)
+        stats = StatsReporter(coordinator_address, actor_id)
+
+        def policy_version():
+            return sink.version
+
         version, config, initial_state_dict = sink.get_weights()
         print(f"actor {actor_id}: loaded weights v{version} from {coordinator_address}, "
               f"sha={state_dict_digest(initial_state_dict)}, {config}", flush=True)
@@ -74,6 +83,8 @@ def main():
         next_weights=next_weights,
         ascension=int(os.environ.get("STS2_ASCENSION", "0")),
         episode_log=os.environ.get("STS2_EPISODE_LOG", "episodes.jsonl"),
+        stats=stats,
+        policy_version=policy_version,
     )
 
 

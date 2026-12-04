@@ -109,7 +109,7 @@ class Stack:
     def address(self):
         return f"localhost:{self._port}"
 
-    def start_learner(self, config, checkpoint_dir=None):
+    def start_learner(self, config, checkpoint_dir=None, stats=None):
         """Start a learner that streams rounds from the coordinator and trains on them.
 
         It can start before the coordinator: it publishes, and asks for its
@@ -118,7 +118,7 @@ class Stack:
         if self._port == 0:
             self.start_coordinator()
         learner = Learner(config, WeightsPublisher(self.address, heartbeat_seconds=HEARTBEAT_SECONDS),
-                          RoundClient(self.address), checkpoint_dir)
+                          RoundClient(self.address), checkpoint_dir, stats=stats)
         running = RunningLearner(learner)
         self._learners.append(running)
         return running

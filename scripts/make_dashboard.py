@@ -1,0 +1,274 @@
+"""Writes the Grafana dashboard, monitoring/grafana/dashboards/training.json.
+
+Grafana's JSON is long and repetitive, so the panels are described here and
+the JSON is generated: edit this file, run it, and commit both.
+
+    python3 scripts/make_dashboard.py
+
+Grafana loads the JSON when it starts (restart it to see changes:
+`docker compose restart grafana`). Every query reads Prometheus, which scrapes
+the coordinator; the metric names are documented in
+coordinator/internal/metrics (coordinator_*), sts2/metrics.py (sts_*) and
+run_learner.py (learner_*).
+"""
+import json
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parent.parent / "monitoring/grafana/dashboards/training.json"
+DATASOURCE = {"type": "prometheus", "uid": "prometheus"}
+
+# Smoothing window for the rate-based curves, picked from a dropdown on the dashboard.
+W = "$smoothing"
+# Runs that really ended (host errors are left out of the sums in sts2/metrics.py).
+RUNS = 'sts_episodes_total{outcome!="host_error"}'
+VERSION = ("max(coordinator_weights_version)", "version")
+
+
+class Layout:
+    """Places panels left to right in rows of 24 columns, the way Grafana measures width."""
+
+    def __init__(self):
+        self.panels, self.x, self.y, self.row_height, self.next_id = [], 0, 0, 0, 1
+
+    def _id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+    def section(self, title):
+        self.newline()
+        self.panels.append({"id": self._id(), "type": "row", "title": title, "collapsed": False,
+                            "gridPos": {"x": 0, "y": self.y, "w": 24, "h": 1}, "panels": []})
+        self.y += 1
+
+    def newline(self):
+        self.x, self.y, self.row_height = 0, self.y + self.row_height, 0
+
+    def add(self, panel, w, h):
+        if self.x + w > 24:
+            self.newline()
+        panel["id"] = self._id()
+        panel["gridPos"] = {"x": self.x, "y": self.y, "w": w, "h": h}
+        self.panels.append(panel)
+        self.x += w
+        self.row_height = max(self.row_height, h)
+
+
+def targets(queries, instant=False):
+    return [{"refId": chr(65 + i), "datasource": DATASOURCE, "expr": expr, "legendFormat": legend,
+             **({"instant": True, "range": False} if instant else {})}
+            for i, (expr, legend) in enumerate(queries)]
+
+
+def stat(title, description, queries, unit="short", decimals=0, thresholds=None, text_mode="value"):
+    defaults = {"unit": unit, "decimals": decimals}
+    if thresholds:
+        defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
+    return {"type": "stat", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": targets(queries), "fieldConfig": {"defaults": defaults, "overrides": []},
+            "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+                        "colorMode": "background" if thresholds else "none", "graphMode": "none",
+                        "textMode": text_mode}}
+
+
+def timeseries(title, description, queries, unit="short", version_line=False, min_zero=False, right=()):
+    """A graph over time. version_line adds the policy version on a right-hand axis;
+    right names other series to put on the right-hand axis."""
+    if version_line:
+        queries = [*queries, VERSION]
+        right = (*right, "version")
+    overrides = [{"matcher": {"id": "byName", "options": name},
+                  "properties": [{"id": "custom.axisPlacement", "value": "right"},
+                                 *([{"id": "unit", "value": "none"}, {"id": "decimals", "value": 0},
+                                    {"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [6, 4]}},
+                                    {"id": "color", "value": {"mode": "fixed", "fixedColor": "gray"}}]
+                                   if name == "version" else [{"id": "unit", "value": "short"}])]}
+                 for name in right]
+    overrides.append({"matcher": {"id": "byName", "options": "all"},  # the overall line stands out
+                      "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "white"}},
+                                     {"id": "custom.lineWidth", "value": 3}]})
+    defaults = {"unit": unit, "custom": {"lineWidth": 2, "fillOpacity": 0, "showPoints": "never",
+                                         "spanNulls": True}}
+    if min_zero:
+        defaults["min"] = 0
+    if unit == "percentunit":
+        # With every value 0 Grafana's default axis is 0-100, shown as 0-10000%;
+        # this starts it at 0-10%, and it grows with the data.
+        defaults["custom"]["axisSoftMax"] = 0.1
+    return {"type": "timeseries", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": targets(queries), "fieldConfig": {"defaults": defaults, "overrides": overrides},
+            "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}}
+
+
+def against_version(title, description, query, legend, unit="short"):
+    """query plotted against the policy version instead of time (a Trend panel).
+
+    Both are sampled at the same moments and joined on time, then grouped by
+    version: one point per version, the mean over the time it was playing.
+    A Trend panel needs its x axis in ascending order, hence the sort. Version 0
+    (the moment after a coordinator restart, before the learner republishes) is
+    left out by the query.
+    """
+    return {"type": "trend", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": targets([("max(coordinator_weights_version) > 0", "version"), (query, legend)]),
+            "transformations": [
+                {"id": "joinByField", "options": {"byField": "Time", "mode": "inner"}},
+                {"id": "groupBy", "options": {"fields": {
+                    "version": {"aggregations": [], "operation": "groupby"},
+                    legend: {"aggregations": ["mean"], "operation": "aggregate"}}}},
+                {"id": "sortBy", "options": {"sort": [{"field": "version", "desc": False}]}},
+            ],
+            "fieldConfig": {"defaults": {"unit": unit, "custom": {
+                                "lineWidth": 2, "showPoints": "never", "spanNulls": True,
+                                **({"axisSoftMax": 0.1} if unit == "percentunit" else {})}},
+                            "overrides": [{"matcher": {"id": "byName", "options": "version"},
+                                           "properties": [{"id": "unit", "value": "none"},
+                                                          {"id": "decimals", "value": 0}]}]},
+            "options": {"xField": "version", "legend": {"showLegend": False},
+                        "tooltip": {"mode": "single"}}}
+
+
+def bars(title, description, queries, unit="short", decimals=1, sort=True):
+    """Horizontal bars, one per series, for totals over the selected time range."""
+    panel = {"type": "bargauge", "title": title, "description": description, "datasource": DATASOURCE,
+             "targets": targets(queries, instant=True),
+             "fieldConfig": {"defaults": {"unit": unit, "decimals": decimals, "min": 0,
+                                          "color": {"mode": "continuous-BlYlRd"}}, "overrides": []},
+             "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": True,
+                         "valueMode": "color", "namePlacement": "left",
+                         "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}}}
+    if sort:
+        panel["transformations"] = [{"id": "sortBy", "options": {"sort": [{"field": "Value", "desc": True}]}}]
+    return panel
+
+
+def per_run(numerator, by="character", window=W, zero_if_none=False):
+    """A sum per run: e.g. mean floor = floors added up / runs, over window.
+
+    zero_if_none: for counters that only appear once something first happens
+    (reaching act 3, a win): until then, 0 rather than no line at all.
+    """
+    group = f"sum by ({by}) " if by else "sum "
+    top = f"{group}(rate({numerator}[{window}]))"
+    if zero_if_none:
+        top = f"({top} or {group}(rate({RUNS}[{window}])) * 0)"
+    return f"{top} / {group}(rate({RUNS}[{window}]))"
+
+
+# A run's reward can be below 0, and counters can't go down: it's reported as two sums (sts2/metrics.py).
+REWARD = "sts_episode_reward_gain_sum"
+REWARD_LOSS = "sts_episode_reward_loss_sum"
+
+
+def mean_reward(by="character", window=W):
+    group = f"sum by ({by}) " if by else "sum "
+    return (f"({group}(rate({REWARD}[{window}])) - {group}(rate({REWARD_LOSS}[{window}]))) / "
+            f"{group}(rate({RUNS}[{window}]))")
+
+
+def range_per_run(numerator, by="character"):
+    return (f"sum by ({by}) (increase({numerator}[$__range])) / "
+            f"sum by ({by}) (increase({RUNS}[$__range]))")
+
+
+def build():
+    layout = Layout()
+
+    layout.section("Is it learning?")
+    layout.add(timeseries("Mean floor reached", "Mean floor of the runs that ended in each smoothing window, by "
+                          "character and for all. Dashed grey: the policy version (right axis).",
+                          [(per_run("sts_episode_floor_sum"), "{{character}}"),
+                           (per_run("sts_episode_floor_sum", by=None), "all")], version_line=True), 12, 9)
+    layout.add(timeseries("Runs reaching act 2", "Share of runs that got past the act 1 boss, by character.",
+                          [(per_run('sts_episodes_reached_act_total{act="2"}', zero_if_none=True), "{{character}}"),
+                           (per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "all")],
+                          unit="percentunit", version_line=True, min_zero=True), 12, 9)
+    layout.add(against_version("Mean floor by version", "Each point: the mean floor at one moment, against the "
+                               "version playing then.", per_run("sts_episode_floor_sum", by=None), "floor"), 8, 8)
+    layout.add(against_version("Act 2 rate by version", "Each point: the share of runs reaching act 2 at one "
+                               "moment, against the version playing then.",
+                               per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "act 2",
+                               unit="percentunit"), 8, 8)
+    layout.add(timeseries("Deeper: act 3 and wins", "Share of all runs reaching act 3, and wins per hour.",
+                          [(per_run('sts_episodes_reached_act_total{act="3"}', by=None, zero_if_none=True), "reach act 3"),
+                           ('sum(increase(sts_episodes_total{outcome="victory"}[1h])) or vector(0)', "wins / hour")],
+                          unit="percentunit", min_zero=True, right=("wins / hour",)), 8, 8)
+    layout.add(timeseries("Mean reward per run", "The training signal itself, by character.",
+                          [(mean_reward(), "{{character}}"), (mean_reward(by=None), "all")],
+                          version_line=True), 12, 8)
+    layout.add(timeseries("Mean decisions per run", "Longer runs usually mean it survives longer.",
+                          [(per_run("sts_episode_steps_sum"), "{{character}}")]), 12, 8)
+
+    layout.section("What it does (over the selected time range)")
+    layout.add(bars("Mean floor by character", "Which character it plays best and worst.",
+                    [(range_per_run("sts_episode_floor_sum"), "{{character}}")]), 8, 8)
+    layout.add(bars("Deadliest encounters", "Defeats by the fight they happened in (top 15).",
+                    [("topk(15, sum by (encounter, room_type) (increase(sts_deaths_total[$__range])))",
+                      "{{encounter}} ({{room_type}})")], decimals=0), 10, 8)
+    layout.add(bars("How runs ended", "victory, defeat, cut_off (too long: a loop) or host_error (the game "
+                    "process failed).", [("sum by (outcome) (increase(sts_episodes_total[$__range]))",
+                                          "{{outcome}}")], decimals=0), 6, 8)
+    layout.add(timeseries("Runs per minute", "Runs finished per minute, by character.",
+                          [(f"sum by (character) (rate(sts_episodes_total[{W}])) * 60", "{{character}}")],
+                          min_zero=True), 24, 7)
+
+    layout.section("Learner")
+    layout.add(timeseries("Losses", "PPO policy loss (left) and value loss (right) of the latest round.",
+                          [("learner_policy_loss", "policy loss"), ("learner_value_loss", "value loss")],
+                          right=("value loss",)), 8, 8)
+    layout.add(timeseries("Entropy", "How spread out the policy's choices are. Falls as it grows more "
+                          "certain; a collapse to ~0 early means it stopped exploring.",
+                          [("-learner_entropy_loss", "entropy")]), 8, 8)
+    layout.add(timeseries("Approx KL", "How far each update moved the policy. Healthy PPO: roughly 0.005-0.03.",
+                          [("learner_approx_kl", "approx KL")], min_zero=True), 8, 8)
+    layout.add(timeseries("Explained variance", "How well the value head predicts returns: 1 perfect, 0 no "
+                          "better than the mean, below 0 worse. Should rise above 0.",
+                          [("learner_explained_variance", "explained variance")]), 8, 8)
+    layout.add(timeseries("Steps per second", "Experience trained on per second, publish to publish.",
+                          [("learner_steps_per_second", "steps/s")], min_zero=True), 8, 8)
+    layout.add(timeseries("Round time", "Seconds per round, and how much of it was the learner training "
+                          "(the rest is actors playing).",
+                          [("learner_round_seconds", "round"), ("learner_train_seconds", "training")],
+                          unit="s", min_zero=True), 8, 8)
+
+    layout.section("Pipeline")
+    layout.add(stat("Policy version", "Version of the weights the learner last published. Drops to 0 briefly "
+                    "if the coordinator restarts, until the learner republishes.",
+                    [("coordinator_weights_version", "")]), 4, 4)
+    layout.add(stat("Since the learner's last ack", "Time since the learner last finished a round (trained, "
+                    "checkpointed, acked). A round takes under a minute: minutes here means training is stuck.",
+                    [("time() - coordinator_last_ack_timestamp_seconds", "")], unit="s",
+                    thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 120},
+                                {"color": "red", "value": 300}]), 5, 4)
+    layout.add(stat("Current round", "Rollouts held for the round in progress, out of the round size (one per "
+                    "actor).", [("coordinator_round_rollouts", "held"), ("coordinator_round_size", "of")],
+                    text_mode="value_and_name"), 5, 4)
+    layout.add(stat("Rounds trained (in range)", "Rounds the learner acked during the selected time range.",
+                    [("sum(increase(coordinator_rounds_acked_total[$__range]))", "")]), 5, 4)
+    layout.add(stat("Steps trained (in range)", "Experience the learner trained on during the selected range.",
+                    [("sum(increase(learner_steps_trained_total[$__range]))", "")], unit="short"), 5, 4)
+    layout.add(timeseries("Policy version over time", "One step up per round the learner trains on.",
+                          [("coordinator_weights_version", "version")]), 12, 8)
+    layout.add(timeseries("Rounds per minute", "How fast training goes: rounds the learner acked per minute.",
+                          [(f"sum(rate(coordinator_rounds_acked_total[{W}])) * 60", "rounds/min")],
+                          min_zero=True), 12, 8)
+    layout.add(timeseries("Rollouts per minute, by result", "What happened to each rollout actors submitted. "
+                          "Nearly all should be accepted; refused_stale spikes when the learner or coordinator "
+                          "restarts.", [(f"sum by (result) (rate(coordinator_rollouts_total[{W}])) * 60",
+                                         "{{result}}")], min_zero=True), 12, 8)
+    layout.add(timeseries("Stats reported", "Numbers actors and the learner reported per minute. Any rejected "
+                          "ones are a bug in the reporting code: the coordinator logs why.",
+                          [(f"sum by (result) (rate(coordinator_stats_total[{W}])) * 60", "{{result}}")],
+                          min_zero=True), 12, 8)
+
+    smoothing = {"type": "custom", "name": "smoothing", "label": "Smoothing", "query": "5m,15m,30m,1h",
+                 "current": {"text": "15m", "value": "15m"},
+                 "options": [{"text": v, "value": v, "selected": v == "15m"} for v in ("5m", "15m", "30m", "1h")]}
+    return {"uid": "sts-training", "title": "Slay the Spire 2 training", "tags": ["slay-the-spire"],
+            "timezone": "browser", "refresh": "30s", "schemaVersion": 41, "version": 1, "editable": True,
+            "time": {"from": "now-6h", "to": "now"}, "panels": layout.panels,
+            "templating": {"list": [smoothing]}, "annotations": {"list": []}}
+
+
+if __name__ == "__main__":
+    OUT.write_text(json.dumps(build(), indent=2) + "\n")
+    print(f"wrote {OUT}")

@@ -1,7 +1,7 @@
 // The contract between actors, the learner and the coordinator.
 //
-// The coordinator serves both services; actors and the learner only ever call it,
-// never each other. Generated code isn't committed: the images build it from this file.
+// The coordinator serves all three services; actors and the learner only ever
+// call it, never each other. Generated code isn't committed: the images build it from this file.
 syntax = "proto3";
 
 package sts.v1;
@@ -86,6 +86,36 @@ message CurrentVersionRequest {}
 message WeightsVersion {
   int64 version = 1;
   string run_id = 2;  // empty if nothing has been published since the coordinator started
+}
+
+// ---------------------------------------------------------------- stats
+
+// Called by actors and the learner. The coordinator knows nothing about the
+// game: it turns whatever is reported into Prometheus metrics under the names
+// and labels given, so the game's own vocabulary stays in the callers.
+service StatsAPI {
+  // Never needed for training: a caller that can't report drops or keeps its numbers and carries on.
+  rpc ReportStats(StatsReport) returns (StatsAck);
+}
+
+message StatsReport {
+  string source = 1;                  // who is reporting (an actor id, "learner"), for the coordinator's log
+  repeated Stat counters = 2;         // added to counters: value is how much it went up since the last report
+  repeated Stat gauges = 3;           // gauges set to value
+}
+
+// One number for the metric `name` with these labels. A name keeps the same
+// label names (and stays a counter or a gauge) for the coordinator's life.
+message Stat {
+  string name = 1;
+  map<string, string> labels = 2;
+  double value = 3;
+}
+
+message StatsAck {
+  int32 accepted = 1;
+  int32 rejected = 2;   // bad name, changed label names, negative counter add, or over a limit
+  string error = 3;     // why the first one was rejected
 }
 
 // ---------------------------------------------------------------- shared

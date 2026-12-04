@@ -2,7 +2,8 @@
 // over HTTP at /metrics, where Prometheus scrapes them every few seconds.
 //
 // The coordinator is the only process Prometheus scrapes: it already sees
-// every rollout, round and publish, so it reports on all of them.
+// every rollout, round and publish, so it reports on all of them, and actors
+// and the learner send it their own numbers to pass on (Reported).
 //
 // Counters (the _total metrics) only go up, and start again from 0 when the
 // coordinator restarts. That's fine: Prometheus's rate() and increase() spot
@@ -43,6 +44,11 @@ type Metrics struct {
 	WeightsVersion   prometheus.Gauge
 	WeightsPublished prometheus.Counter
 	LastAck          prometheus.Gauge
+
+	// What actors and the learner report, under their own names.
+	Reported *Reported
+	// Stats reports received: accepted or rejected, one count per number in them.
+	Stats *prometheus.CounterVec
 }
 
 // New makes the coordinator's metrics, registered and ready to serve.
@@ -78,7 +84,14 @@ func New(roundSize int) *Metrics {
 			Name: "coordinator_last_ack_timestamp_seconds",
 			Help: "Unix time of the learner's last ack, or of the coordinator's start if none since.",
 		}),
+		Stats: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "coordinator_stats_total",
+			Help: "Numbers reported by actors and the learner, by whether they were accepted.",
+		}, []string{"result"}),
 	}
+	m.Reported = newReported(m.Registry)
+	m.Stats.WithLabelValues("accepted")
+	m.Stats.WithLabelValues("rejected")
 	roundSizeGauge := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "coordinator_round_size",
 		Help: "Rollouts per round: one per actor.",
@@ -95,7 +108,7 @@ func New(roundSize int) *Metrics {
 	}
 
 	m.Registry.MustRegister(m.Rollouts, m.RoundsCompleted, m.RoundsAcked, m.RoundRollouts,
-		m.WeightsVersion, m.WeightsPublished, m.LastAck, roundSizeGauge,
+		m.WeightsVersion, m.WeightsPublished, m.LastAck, roundSizeGauge, m.Stats,
 		// The Go runtime's own numbers (memory, goroutines) and the process's
 		// (CPU, start time), for free.
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))

@@ -29,6 +29,7 @@ from rpc import learner_pb2 as pb
 from rpc.codec import BUFFER_FIELDS, config_to_proto, encode_state_dict, rollout_from_proto, state_dict_digest
 from rpc.publisher import WeightsPublisher
 from rpc.rounds import RoundClient
+from rpc.stats import StatsReporter
 
 
 def log(message):
@@ -80,9 +81,11 @@ def merge_rollouts(rollouts, model):
 
 
 class Learner:
-    def __init__(self, config, publisher, rounds, checkpoint_dir=None):
-        """publisher: has publish(pb.Weights); rounds: has receive() and ack(), normally a RoundClient."""
+    def __init__(self, config, publisher, rounds, checkpoint_dir=None, stats=None):
+        """publisher: has publish(pb.Weights); rounds: has receive() and ack(), normally a RoundClient;
+        stats: has add() and set(), normally a StatsReporter (rpc/stats.py), or None to report nothing."""
         self.config = config
+        self.stats = stats
         self.publisher = publisher
         self.rounds = rounds
         self.checkpoint_dir = checkpoint_dir
@@ -135,6 +138,8 @@ class Learner:
                 check_matches_model(rollout, self.model)
             except ValueError as e:
                 self.dropped += 1
+                if self.stats:
+                    self.stats.add("learner_rollouts_dropped_total")
                 log(f"learner: dropped rollout from {message.actor_id} (v{message.policy_version}): {e}")
                 return
             kept[message.actor_id] = rollout
@@ -181,7 +186,21 @@ class Learner:
         log(f"learner: round for v{trained} took {round_seconds:.1f}s, "
             f"{stats.steps / round_seconds:.2f} steps/s overall, "
             f"rollouts arrived over {self._arrival_spread:.1f}s")
+        if self.stats:
+            self._report(stats, train_seconds=now - started, round_seconds=round_seconds)
         return stats
+
+    def _report(self, stats, train_seconds, round_seconds):
+        """The round's training numbers, for the dashboard: gauges hold the latest round's."""
+        for name, value in (("policy_loss", stats.policy_loss), ("value_loss", stats.value_loss),
+                            ("entropy_loss", stats.entropy_loss), ("approx_kl", stats.approx_kl),
+                            ("explained_variance", stats.explained_variance),
+                            ("returns_mean", stats.returns_mean), ("returns_std", stats.returns_std),
+                            ("first_ratio_error_max", stats.first_ratio_error_max),
+                            ("train_seconds", train_seconds), ("round_seconds", round_seconds),
+                            ("steps_per_second", stats.steps / round_seconds)):
+            self.stats.set(f"learner_{name}", value=value)
+        self.stats.add("learner_steps_trained_total", value=stats.steps)
 
     def run(self):
         while True:
@@ -198,7 +217,8 @@ def main():
 
     try:
         learner = Learner(config, WeightsPublisher(coordinator_address), RoundClient(coordinator_address),
-                          os.environ.get("LEARNER_CHECKPOINT_DIR") or None)
+                          os.environ.get("LEARNER_CHECKPOINT_DIR") or None,
+                          stats=StatsReporter(coordinator_address, "learner"))
     except checkpoint.ConfigMismatch as e:
         log(f"learner: refusing to resume, the newest checkpoint has a different config: {e}\n"
             f"learner: to start a new run, move the checkpoint folder away")
