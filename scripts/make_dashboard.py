@@ -141,6 +141,16 @@ def bars(title, description, queries, unit="short", decimals=1, sort=True):
     return panel
 
 
+def heatmap(title, description, query):
+    """Prometheus histogram buckets over time: each cell is how many runs ended in that bucket."""
+    return {"type": "heatmap", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": [{**t, "format": "heatmap"} for t in targets([(query, "{{le}}")])],
+            "options": {"calculate": False, "yAxis": {"unit": "short", "axisLabel": "floors climbed"},
+                        "rowsFrame": {"layout": "le"}, "color": {"scheme": "Turbo", "mode": "scheme"},
+                        "cellGap": 0, "tooltip": {"mode": "single", "yHistogram": True}},
+            "fieldConfig": {"defaults": {}, "overrides": []}}
+
+
 def card_table(title, description):
     """Every card the chosen character has been offered: score, offered, picked and pick rate.
 
@@ -188,6 +198,29 @@ def per_run(numerator, by="character", window=W, zero_if_none=False):
     return f"{top} / {group}(rate({RUNS}[{window}]))"
 
 
+CLIMBED_BUCKET = "sts_episode_floors_climbed_bucket"
+
+
+def boss_share(act):
+    """Share of runs that reached act's boss fight."""
+    return per_run(f'sts_episodes_reached_boss_total{{act="{act}"}}', by=None, zero_if_none=True)
+
+
+def boss_win_rate(act, by=None):
+    """Of the runs that reached act's boss, the share that went on to the next act (or won, after act 3)."""
+    group = f"sum by ({by}) " if by else "sum "
+    if act == "3":
+        beaten = f'{group}(rate(sts_episodes_total{{outcome="victory"}}[{W}]))'
+    else:
+        beaten = f'{group}(rate(sts_episodes_reached_act_total{{act="{int(act) + 1}"}}[{W}]))'
+    reached = f'{group}(rate(sts_episodes_reached_boss_total{{act="{act}"}}[{W}]))'
+    return f"({beaten} or {reached} * 0) / {reached}"
+
+
+def climbed_quantile(q):
+    return f"histogram_quantile({q}, sum by (le) (rate({CLIMBED_BUCKET}[{W}])))"
+
+
 # A run's reward can be below 0, and counters can't go down: it's reported as two sums (sts2/metrics.py).
 REWARD = "sts_episode_reward_gain_sum"
 REWARD_LOSS = "sts_episode_reward_loss_sum"
@@ -208,33 +241,52 @@ def build():
     layout = Layout()
 
     layout.section("Is it learning?")
-    layout.add(timeseries("Mean floor reached", "Mean floor of the runs that ended in each smoothing window, by "
-                          "character and for all. Dashed grey: the policy version (right axis).",
-                          [(per_run("sts_episode_floor_sum"), "{{character}}"),
-                           (per_run("sts_episode_floor_sum", by=None), "all")], version_line=True), 12, 9)
+    layout.add(timeseries("Mean floors climbed", "Floors climbed over the whole run (act 1 is floors 1-17, "
+                          "act 2 adds its own on top), by character and for all. Dashed grey: the policy "
+                          "version (right axis).",
+                          [(per_run("sts_episode_floors_climbed_sum"), "{{character}}"),
+                           (per_run("sts_episode_floors_climbed_sum", by=None), "all")], version_line=True), 12, 9)
     layout.add(timeseries("Runs reaching act 2", "Share of runs that got past the act 1 boss, by character.",
                           [(per_run('sts_episodes_reached_act_total{act="2"}', zero_if_none=True), "{{character}}"),
                            (per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "all")],
                           unit="percentunit", version_line=True, min_zero=True), 12, 9)
-    layout.add(against_version("Mean floor by version", "Each point: the mean floor at one moment, against the "
-                               "version playing then.", per_run("sts_episode_floor_sum", by=None), "floor"), 8, 8)
+    layout.add(against_version("Floors climbed by version", "Each point: the mean floors climbed at one moment, "
+                               "against the version playing then.", per_run("sts_episode_floors_climbed_sum", by=None), "floors"), 8, 8)
     layout.add(against_version("Act 2 rate by version", "Each point: the share of runs reaching act 2 at one "
                                "moment, against the version playing then.",
                                per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "act 2",
                                unit="percentunit"), 8, 8)
-    layout.add(timeseries("Deeper: act 3 and wins", "Share of all runs reaching act 3, and wins per hour.",
-                          [(per_run('sts_episodes_reached_act_total{act="3"}', by=None, zero_if_none=True), "reach act 3"),
-                           ('sum(increase(sts_episodes_total{outcome="victory"}[1h])) or vector(0)', "wins / hour")],
-                          unit="percentunit", min_zero=True, right=("wins / hour",)), 8, 8)
+    layout.add(timeseries("Wins per hour", "Runs won (act 3's boss beaten).",
+                          [('sum(increase(sts_episodes_total{outcome="victory"}[1h])) or vector(0)', "wins / hour")],
+                          min_zero=True), 8, 8)
     layout.add(timeseries("Mean reward per run", "The training signal itself, by character.",
                           [(mean_reward(), "{{character}}"), (mean_reward(by=None), "all")],
                           version_line=True), 12, 8)
     layout.add(timeseries("Mean decisions per run", "Longer runs usually mean it survives longer.",
                           [(per_run("sts_episode_steps_sum"), "{{character}}")]), 12, 8)
 
+    layout.section("Past the first boss")
+    layout.add(timeseries("Bosses reached and beaten", "For each act: the share of all runs that reached its "
+                          "boss fight, and the share of those that beat it. Once nearly every run reaches "
+                          "the act 1 boss, its win rate is the number to watch.",
+                          [(boss_share("1"), "reach act 1 boss"), (boss_win_rate("1"), "beat act 1 boss"),
+                           (boss_share("2"), "reach act 2 boss"), (boss_win_rate("2"), "beat act 2 boss"),
+                           (boss_share("3"), "reach act 3 boss"), (boss_win_rate("3"), "beat act 3 boss")],
+                          unit="percentunit", min_zero=True), 12, 9)
+    layout.add(timeseries("Act 1 boss win rate, by character", "Of the runs that reached the act 1 boss, the "
+                          "share that beat it.", [(boss_win_rate("1", by="character"), "{{character}}")],
+                          unit="percentunit", min_zero=True, version_line=True), 12, 9)
+    layout.add(timeseries("Floors climbed: median and best runs", "The median run, and how far the best 10% "
+                          "and 1% of runs got. The top percentiles move first when it starts getting further.",
+                          [(climbed_quantile(0.5), "median"), (climbed_quantile(0.9), "best 10%"),
+                           (climbed_quantile(0.99), "best 1%")], min_zero=True), 12, 9)
+    layout.add(heatmap("Where runs end", "Runs ending at each number of floors climbed, over time. Bands are "
+                       "where runs stop: one at ~17 is the act 1 boss; a band moving up is progress.",
+                       f"sum by (le) (increase({CLIMBED_BUCKET}[$__rate_interval]))"), 12, 9)
+
     layout.section("What it does (over the selected time range)")
-    layout.add(bars("Mean floor by character", "Which character it plays best and worst.",
-                    [(range_per_run("sts_episode_floor_sum"), "{{character}}")]), 8, 8)
+    layout.add(bars("Mean floors climbed by character", "Which character it plays best and worst.",
+                    [(range_per_run("sts_episode_floors_climbed_sum"), "{{character}}")]), 8, 8)
     layout.add(bars("Deadliest encounters", "Defeats by the fight they happened in (top 15).",
                     [("topk(15, sum by (encounter, room_type) (increase(sts_deaths_total[$__range])))",
                       "{{encounter}} ({{room_type}})")], decimals=0), 10, 8)

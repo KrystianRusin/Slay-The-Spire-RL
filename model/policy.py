@@ -17,9 +17,11 @@ from sts2.features import Sts2Extractor
 class TrainingConfig:
     # Used by actors: how long a rollout is, and how advantages/returns are computed.
     n_steps: int = 2048
-    # A run is several hundred decisions, and a fight's payoff (the floor
-    # reward) lands well after the cards that won it, so look further ahead.
-    gamma: float = 0.99
+    # How far ahead the policy looks: about 1 / (1 - gamma) decisions. A run
+    # reaches the act 1 boss after ~300 decisions, and a card picked on floor 3
+    # pays off (or doesn't) in that fight, so the horizon has to span the act:
+    # 0.997 is ~330 decisions (0.99 was ~100, too short to credit deck building).
+    gamma: float = 0.997
     gae_lambda: float = 0.95
     # Actors multiply every reward by this, so returns come out around unit size
     # and the value loss doesn't swamp the policy's share of the gradient. The

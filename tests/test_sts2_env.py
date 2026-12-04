@@ -9,8 +9,8 @@ import copy
 import numpy as np
 import pytest
 
-from sts2.env import (CONFIRM, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE, SKIP, TARGETS,
-                      Sts2Env)
+from sts2.env import (ACT_CLEARED, CONFIRM, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE,
+                      RUN_WON, SKIP, TARGETS, Sts2Env)
 from sts2.vocab import VOCABS
 from tests.conftest import load_sts2, sts2_fixture_names
 
@@ -160,5 +160,25 @@ def test_winning_a_fight_and_the_run_pay_and_dying_costs():
     over["victory"] = False
     assert env.calculate_reward(combat, over) == pytest.approx(-1.0 - 0.005)
     over["victory"] = True
-    assert env.calculate_reward(combat, over) == pytest.approx(10.0 - 0.005)
+    assert env.calculate_reward(combat, over) == pytest.approx(RUN_WON - 0.005)
     assert Sts2Env.is_done(over)
+
+
+def test_beating_an_elite_pays_more_than_a_normal_fight():
+    env = Sts2Env()
+    combat = copy.deepcopy(load_sts2("combat_play"))
+    combat["context"]["room_type"] = "Elite"
+    reward = copy.deepcopy(load_sts2("card_reward"))
+    reward["player"] = combat["player"]
+    reward["context"] = combat["context"]
+    assert env.calculate_reward(combat, reward) == pytest.approx(ELITE_WON - 0.005)
+
+
+def test_clearing_an_act_pays_about_as_much_as_its_floors():
+    env = Sts2Env()
+    before = load_sts2("map_select")
+    after = copy.deepcopy(before)
+    after["context"]["act"] += 1
+    after["context"]["floor"] = 1
+    assert env.calculate_reward(before, after) == pytest.approx(ACT_CLEARED - 0.005)
+    assert ACT_CLEARED >= 15  # an act is ~16 floors: beating its boss must matter as much

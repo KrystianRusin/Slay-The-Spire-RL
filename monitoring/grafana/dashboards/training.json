@@ -29,8 +29,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Mean floor reached",
-      "description": "Mean floor of the runs that ended in each smoothing window, by character and for all. Dashed grey: the policy version (right axis).",
+      "title": "Mean floors climbed",
+      "description": "Floors climbed over the whole run (act 1 is floors 1-17, act 2 adds its own on top), by character and for all. Dashed grey: the policy version (right axis).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -42,7 +42,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (rate(sts_episode_floor_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "sum by (character) (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
           "legendFormat": "{{character}}"
         },
         {
@@ -51,7 +51,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum (rate(sts_episode_floor_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
           "legendFormat": "all"
         },
         {
@@ -277,8 +277,8 @@
     },
     {
       "type": "trend",
-      "title": "Mean floor by version",
-      "description": "Each point: the mean floor at one moment, against the version playing then.",
+      "title": "Floors climbed by version",
+      "description": "Each point: the mean floors climbed at one moment, against the version playing then.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -299,8 +299,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum (rate(sts_episode_floor_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
-          "legendFormat": "floor"
+          "expr": "sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "legendFormat": "floors"
         }
       ],
       "transformations": [
@@ -319,7 +319,7 @@
                 "aggregations": [],
                 "operation": "groupby"
               },
-              "floor": {
+              "floors": {
                 "aggregations": [
                   "mean"
                 ],
@@ -498,8 +498,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Deeper: act 3 and wins",
-      "description": "Share of all runs reaching act 3, and wins per hour.",
+      "title": "Wins per hour",
+      "description": "Runs won (act 3's boss beaten).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -511,48 +511,22 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
-          "legendFormat": "reach act 3"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
           "expr": "sum(increase(sts_episodes_total{outcome=\"victory\"}[1h])) or vector(0)",
           "legendFormat": "wins / hour"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "short",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
-            "axisSoftMax": 0.1
+            "spanNulls": true
           },
           "min": 0
         },
         "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "wins / hour"
-            },
-            "properties": [
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          },
           {
             "matcher": {
               "id": "byName",
@@ -785,7 +759,7 @@
     {
       "id": 9,
       "type": "row",
-      "title": "What it does (over the selected time range)",
+      "title": "Past the first boss",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -796,8 +770,390 @@
       "panels": []
     },
     {
+      "type": "timeseries",
+      "title": "Bosses reached and beaten",
+      "description": "For each act: the share of all runs that reached its boss fight, and the share of those that beat it. Once nearly every run reaches the act 1 boss, its win rate is the number to watch.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "legendFormat": "reach act 1 boss"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))",
+          "legendFormat": "beat act 1 boss"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "legendFormat": "reach act 2 boss"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing]))",
+          "legendFormat": "beat act 2 boss"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "legendFormat": "reach act 3 boss"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum (rate(sts_episodes_total{outcome=\"victory\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing]))",
+          "legendFormat": "beat act 3 boss"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisSoftMax": 0.1
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Act 1 boss win rate, by character",
+      "description": "Of the runs that reached the act 1 boss, the share that beat it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum by (character) (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))",
+          "legendFormat": "{{character}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(coordinator_weights_version)",
+          "legendFormat": "version"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisSoftMax": 0.1
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "version"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "gray"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Floors climbed: median and best runs",
+      "description": "The median run, and how far the best 10% and 1% of runs got. The top percentiles move first when it starts getting further.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(sts_episode_floors_climbed_bucket[$smoothing])))",
+          "legendFormat": "median"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.9, sum by (le) (rate(sts_episode_floors_climbed_bucket[$smoothing])))",
+          "legendFormat": "best 10%"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(sts_episode_floors_climbed_bucket[$smoothing])))",
+          "legendFormat": "best 1%"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 12,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "type": "heatmap",
+      "title": "Where runs end",
+      "description": "Runs ending at each number of floors climbed, over time. Bands are where runs stop: one at ~17 is the act 1 boss; a band moving up is progress.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (le) (increase(sts_episode_floors_climbed_bucket[$__rate_interval]))",
+          "legendFormat": "{{le}}",
+          "format": "heatmap"
+        }
+      ],
+      "options": {
+        "calculate": false,
+        "yAxis": {
+          "unit": "short",
+          "axisLabel": "floors climbed"
+        },
+        "rowsFrame": {
+          "layout": "le"
+        },
+        "color": {
+          "scheme": "Turbo",
+          "mode": "scheme"
+        },
+        "cellGap": 0,
+        "tooltip": {
+          "mode": "single",
+          "yHistogram": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "id": 13,
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "What it does (over the selected time range)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
       "type": "bargauge",
-      "title": "Mean floor by character",
+      "title": "Mean floors climbed by character",
       "description": "Which character it plays best and worst.",
       "datasource": {
         "type": "prometheus",
@@ -810,7 +1166,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (increase(sts_episode_floor_sum[$__range])) / sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$__range]))",
+          "expr": "sum by (character) (increase(sts_episode_floors_climbed_sum[$__range])) / sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$__range]))",
           "legendFormat": "{{character}}",
           "instant": true,
           "range": false
@@ -854,10 +1210,10 @@
           }
         }
       ],
-      "id": 10,
+      "id": 15,
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 46,
         "w": 8,
         "h": 8
       }
@@ -921,10 +1277,10 @@
           }
         }
       ],
-      "id": 11,
+      "id": 16,
       "gridPos": {
         "x": 8,
-        "y": 27,
+        "y": 46,
         "w": 10,
         "h": 8
       }
@@ -988,10 +1344,10 @@
           }
         }
       ],
-      "id": 12,
+      "id": 17,
       "gridPos": {
         "x": 18,
-        "y": 27,
+        "y": 46,
         "w": 6,
         "h": 8
       }
@@ -1057,22 +1413,22 @@
           "mode": "multi"
         }
       },
-      "id": 13,
+      "id": 18,
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 54,
         "w": 24,
         "h": 7
       }
     },
     {
-      "id": 14,
+      "id": 19,
       "type": "row",
       "title": "What it likes: card rewards ($character)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 42,
+        "y": 61,
         "w": 24,
         "h": 1
       },
@@ -1137,10 +1493,10 @@
           }
         }
       ],
-      "id": 15,
+      "id": 20,
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 62,
         "w": 8,
         "h": 12
       }
@@ -1270,22 +1626,22 @@
           }
         ]
       },
-      "id": 16,
+      "id": 21,
       "gridPos": {
         "x": 8,
-        "y": 43,
+        "y": 62,
         "w": 16,
         "h": 12
       }
     },
     {
-      "id": 17,
+      "id": 22,
       "type": "row",
       "title": "Learner",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 55,
+        "y": 74,
         "w": 24,
         "h": 1
       },
@@ -1376,10 +1732,10 @@
           "mode": "multi"
         }
       },
-      "id": 18,
+      "id": 23,
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 75,
         "w": 8,
         "h": 8
       }
@@ -1444,10 +1800,10 @@
           "mode": "multi"
         }
       },
-      "id": 19,
+      "id": 24,
       "gridPos": {
         "x": 8,
-        "y": 56,
+        "y": 75,
         "w": 8,
         "h": 8
       }
@@ -1513,10 +1869,10 @@
           "mode": "multi"
         }
       },
-      "id": 20,
+      "id": 25,
       "gridPos": {
         "x": 16,
-        "y": 56,
+        "y": 75,
         "w": 8,
         "h": 8
       }
@@ -1581,10 +1937,10 @@
           "mode": "multi"
         }
       },
-      "id": 21,
+      "id": 26,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 83,
         "w": 8,
         "h": 8
       }
@@ -1650,10 +2006,10 @@
           "mode": "multi"
         }
       },
-      "id": 22,
+      "id": 27,
       "gridPos": {
         "x": 8,
-        "y": 64,
+        "y": 83,
         "w": 8,
         "h": 8
       }
@@ -1728,22 +2084,22 @@
           "mode": "multi"
         }
       },
-      "id": 23,
+      "id": 28,
       "gridPos": {
         "x": 16,
-        "y": 64,
+        "y": 83,
         "w": 8,
         "h": 8
       }
     },
     {
-      "id": 24,
+      "id": 29,
       "type": "row",
       "title": "Pipeline",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 91,
         "w": 24,
         "h": 1
       },
@@ -1787,10 +2143,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 25,
+      "id": 30,
       "gridPos": {
         "x": 0,
-        "y": 73,
+        "y": 92,
         "w": 4,
         "h": 4
       }
@@ -1850,10 +2206,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 26,
+      "id": 31,
       "gridPos": {
         "x": 4,
-        "y": 73,
+        "y": 92,
         "w": 5,
         "h": 4
       }
@@ -1905,10 +2261,10 @@
         "graphMode": "none",
         "textMode": "value_and_name"
       },
-      "id": 27,
+      "id": 32,
       "gridPos": {
         "x": 9,
-        "y": 73,
+        "y": 92,
         "w": 5,
         "h": 4
       }
@@ -1951,10 +2307,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 28,
+      "id": 33,
       "gridPos": {
         "x": 14,
-        "y": 73,
+        "y": 92,
         "w": 5,
         "h": 4
       }
@@ -1997,10 +2353,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 29,
+      "id": 34,
       "gridPos": {
         "x": 19,
-        "y": 73,
+        "y": 92,
         "w": 5,
         "h": 4
       }
@@ -2065,10 +2421,10 @@
           "mode": "multi"
         }
       },
-      "id": 30,
+      "id": 35,
       "gridPos": {
         "x": 0,
-        "y": 77,
+        "y": 96,
         "w": 12,
         "h": 8
       }
@@ -2134,10 +2490,10 @@
           "mode": "multi"
         }
       },
-      "id": 31,
+      "id": 36,
       "gridPos": {
         "x": 12,
-        "y": 77,
+        "y": 96,
         "w": 12,
         "h": 8
       }
@@ -2203,10 +2559,10 @@
           "mode": "multi"
         }
       },
-      "id": 32,
+      "id": 37,
       "gridPos": {
         "x": 0,
-        "y": 85,
+        "y": 104,
         "w": 12,
         "h": 8
       }
@@ -2272,10 +2628,10 @@
           "mode": "multi"
         }
       },
-      "id": 33,
+      "id": 38,
       "gridPos": {
         "x": 12,
-        "y": 85,
+        "y": 104,
         "w": 12,
         "h": 8
       }

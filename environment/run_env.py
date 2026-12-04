@@ -20,7 +20,7 @@ from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.policy import TrainingConfig, make_model
 from sts2.env import Sts2Env
 from sts2.host import Host, HostError
-from sts2.metrics import FightTracker, card_reward_choice, report_episode
+from sts2.metrics import FightTracker, ProgressTracker, card_reward_choice, report_episode
 from sts2.vocab import CHARACTERS
 
 # A run that hasn't ended after this many decisions is cut off: a policy that
@@ -152,10 +152,12 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         raise HostError(f"start_run failed: {state.get('message')}")
     actor.begin_run(character, ascension, state)
     fight = FightTracker()
+    climb = ProgressTracker()
     card_choices = []  # (chosen, options) for each card reward answered
     refusals = 0
     outcome = "cut_off"
     while actor.episode_steps < MAX_RUN_STEPS:
+        climb.see(actor.env.state)
         if actor.env.is_done(actor.env.state):
             outcome = "victory" if actor.env.state.get("victory") else "defeat"
             break
@@ -179,11 +181,13 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     else:
         actor.cut_off()
     state = actor.env.state or {}
+    climb.see(state)  # the last payload, if the run was cut off before it was shown
     act_reached = state.get("act") or (state.get("context") or {}).get("act")
     floor = state.get("floor") or (state.get("context") or {}).get("floor")
     result = {"character": character, "seed": seed, "outcome": outcome, "act": act_reached, "floor": floor,
               "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
-              "seconds": round(time.monotonic() - started, 1)}
+              "seconds": round(time.monotonic() - started, 1),
+              "floors_climbed": climb.floors_climbed(), "boss_acts": sorted(climb.bosses)}
     if card_choices:
         result["card_choices"] = card_choices  # reported, then dropped before the episode log
     if outcome == "defeat":

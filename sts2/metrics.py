@@ -5,7 +5,14 @@ game (characters, acts, which fight ended a run) is decided here. Metric names
 start with sts_; each run's result adds to these counters:
 
   sts_episodes_total{character, outcome}         runs finished: victory, defeat, cut_off, host_error
-  sts_episode_floor_sum{character}               floors reached, summed (divide by runs for the mean)
+  sts_episode_floors_climbed_sum{character}      floors climbed over the whole run, summed (divide by
+                                                 runs for the mean). The game numbers floors from 1 again
+                                                 in each act, so this adds up every act's floors.
+  sts_episode_floors_climbed_bucket{le}          runs that climbed at most le floors (a Prometheus
+                                                 histogram: percentiles, and a heatmap of where runs end)
+  sts_episodes_reached_boss_total{character, act} runs that got to the boss fight of that act
+  sts_episodes_ended_in_act_total{act}           runs that ended in that act, and
+  sts_episode_act_floor_sum{act}                 the floor within it they ended on, summed
   sts_episode_reward_gain_sum{character}         rewards of runs that ended above 0, summed
   sts_episode_reward_loss_sum{character}         minus the rewards of runs that ended below 0, summed
   sts_episode_steps_sum{character}               decisions, summed
@@ -21,10 +28,13 @@ the other outcomes' runs. A run's reward can be negative, but a Prometheus
 counter can only go up, so it is split in two: mean reward = (gain - loss) / runs.
 """
 
-from sts2.env import _card_name
+from sts2.env import _card_name, progress
 
 CARD_REWARD = "sts_card_reward"  # the ranking's name
 SKIP = "Skip"  # skipping a card reward, ranked like a card
+
+# Histogram buckets for floors climbed: one per floor, past act 3's end.
+FLOOR_BUCKETS = range(1, 61)
 
 # Mid-fight decisions that aren't a combat_play payload: choosing cards for an
 # effect (exhaust, discard...). They don't end the fight.
@@ -61,6 +71,26 @@ class FightTracker:
         return " + ".join(sorted(self.enemies))
 
 
+class ProgressTracker:
+    """Follows a run through its acts: how many floors it climbed in all, and
+    which acts' boss fights it reached. Shown every payload, the last included.
+    """
+
+    def __init__(self):
+        self.last_floor = {}  # act -> the highest floor seen in it
+        self.bosses = set()  # acts whose boss fight it reached
+
+    def see(self, state):
+        act, floor = progress(state)
+        if act:
+            self.last_floor[act] = max(self.last_floor.get(act, 0), floor)
+        if state.get("decision") == "combat_play" and (state.get("context") or {}).get("room_type") == "Boss":
+            self.bosses.add(act)
+
+    def floors_climbed(self):
+        return sum(self.last_floor.values())
+
+
 def card_reward_choice(state, command):
     """(chosen, options) if command answers a card reward in state, else None.
 
@@ -93,7 +123,15 @@ def report_episode(stats, result):
     stats.add("sts_episodes_total", {"character": character, "outcome": outcome})
     if outcome == "host_error":
         return
-    stats.add("sts_episode_floor_sum", who, result.get("floor") or 0)
+    climbed = result.get("floors_climbed") or 0
+    stats.add("sts_episode_floors_climbed_sum", who, climbed)
+    for bucket in [*(str(b) for b in FLOOR_BUCKETS if climbed <= b), "+Inf"]:
+        stats.add("sts_episode_floors_climbed_bucket", {"le": bucket})
+    for act in result.get("boss_acts") or []:
+        stats.add("sts_episodes_reached_boss_total", {"character": character, "act": str(act)})
+    if result.get("act"):
+        stats.add("sts_episodes_ended_in_act_total", {"act": str(result["act"])})
+        stats.add("sts_episode_act_floor_sum", {"act": str(result["act"])}, result.get("floor") or 0)
     reward = result.get("reward") or 0.0
     stats.add("sts_episode_reward_gain_sum", who, max(reward, 0.0))
     stats.add("sts_episode_reward_loss_sum", who, max(-reward, 0.0))

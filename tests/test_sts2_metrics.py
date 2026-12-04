@@ -2,7 +2,7 @@
 the counters each run's result adds to (sts2/metrics.py)."""
 import copy
 
-from sts2.metrics import CARD_REWARD, SKIP, FightTracker, card_reward_choice, report_episode
+from sts2.metrics import CARD_REWARD, SKIP, FightTracker, ProgressTracker, card_reward_choice, report_episode
 from tests.conftest import load_sts2
 from tests.test_sts2_actor import ScriptedHost, actor, chosen, game_over  # noqa: F401 - fixtures
 from environment.run_env import play_run
@@ -74,11 +74,16 @@ def test_a_defeat_outside_a_fight_names_none(actor, chosen):  # noqa: F811
 
 def test_a_run_adds_to_the_episode_counters():
     stats = RecordingStats()
-    report_episode(stats, {"character": "Defect", "outcome": "defeat", "act": 3, "floor": 35, "steps": 900,
-                           "reward": 40.5, "killed_by": "Cultist", "room_type": "Elite"})
+    report_episode(stats, {"character": "Defect", "outcome": "defeat", "act": 3, "floor": 5, "steps": 900,
+                           "reward": 40.5, "killed_by": "Cultist", "room_type": "Elite",
+                           "floors_climbed": 40, "boss_acts": [1, 2]})
 
     assert stats.get("sts_episodes_total", character="Defect", outcome="defeat") == 1
-    assert stats.get("sts_episode_floor_sum", character="Defect") == 35
+    assert stats.get("sts_episode_floors_climbed_sum", character="Defect") == 40
+    assert stats.get("sts_episodes_reached_boss_total", character="Defect", act="1") == 1
+    assert stats.get("sts_episodes_reached_boss_total", character="Defect", act="2") == 1
+    assert stats.get("sts_episodes_ended_in_act_total", act="3") == 1
+    assert stats.get("sts_episode_act_floor_sum", act="3") == 5
     assert stats.get("sts_episode_reward_gain_sum", character="Defect") == 40.5
     assert stats.get("sts_episode_reward_loss_sum", character="Defect") == 0
     assert stats.get("sts_episode_steps_sum", character="Defect") == 900
@@ -166,3 +171,33 @@ def test_a_runs_card_choices_are_reported_under_its_character():
                            "reward": 1.0, "card_choices": [("Zap", ["Zap", "Dualcast", SKIP])]})
 
     assert stats.choices == [(CARD_REWARD, "Defect", "Zap", ["Zap", "Dualcast", SKIP])]
+
+
+# Progress across acts.
+
+def at(act, floor, decision="map_select", room_type=None):
+    return {"decision": decision, "context": {"act": act, "floor": floor, "room_type": room_type}}
+
+
+def test_floors_add_up_across_acts_because_each_act_starts_again_at_1():
+    climb = ProgressTracker()
+    for state in (at(1, 5), at(1, 17), at(2, 1), at(2, 6)):
+        climb.see(state)
+    assert climb.floors_climbed() == 23
+
+
+def test_reaching_a_boss_fight_is_remembered_per_act():
+    climb = ProgressTracker()
+    climb.see(at(1, 17, "combat_play", "Boss"))
+    climb.see(at(2, 3, "combat_play", "Monster"))
+    assert climb.bosses == {1}
+
+
+def test_floors_climbed_fill_a_cumulative_histogram():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Silent", "outcome": "defeat", "act": 1, "floor": 3, "steps": 30,
+                           "reward": 2.0, "floors_climbed": 3})
+    assert stats.get("sts_episode_floors_climbed_bucket", le="2") == 0
+    assert stats.get("sts_episode_floors_climbed_bucket", le="3") == 1
+    assert stats.get("sts_episode_floors_climbed_bucket", le="60") == 1
+    assert stats.get("sts_episode_floors_climbed_bucket", le="+Inf") == 1

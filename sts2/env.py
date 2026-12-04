@@ -213,6 +213,12 @@ def live_enemies(state):
     return [e for e in state.get("enemies") or [] if (e.get("hp") or 0) > 0][:MAX_ENEMIES]
 
 
+# Rewards for the milestones a run is judged by (see Sts2Env.calculate_reward).
+ACT_CLEARED = 15.0
+ELITE_WON = 3.0
+RUN_WON = 30.0
+
+
 def progress(state):
     """(act, floor) the payload is at: from its context, else the top level (some payloads have both)."""
     context = state.get("context") or {}
@@ -448,17 +454,24 @@ class Sts2Env(gym.Env):
 
         Mostly progress, with combat shaping so a fresh policy has something
         to climb before it ever clears a floor:
-          +1 per floor climbed, +3 per act cleared, +10 for a win, -1 for dying
-          +1 for winning a fight, + the share of enemy HP removed
+          +1 per floor climbed, +ACT_CLEARED per act cleared (its boss beaten),
+          +RUN_WON for winning the run, -1 for dying
+          +1 for winning a fight (+ELITE_WON for an elite), + the share of enemy HP removed
           -3 x the share of max HP lost, +1 x the share healed
           -0.005 per action, so dithering costs something
+
+        Beating a boss is worth about as much as the floors that led to it: with
+        a small act bonus, a policy that reaches the boss and dies already earns
+        most of what one that wins does, and has no reason to build a deck that
+        can win. Dying costs little because, until the policy wins, every run
+        ends that way: a bigger penalty would land on every run alike.
         """
         reward = -0.005
         if previous is None or current is None:
             return reward
         (prev_act, prev_floor), (act, floor) = progress(previous), progress(current)
         if act > prev_act:
-            reward += 3.0
+            reward += ACT_CLEARED
         elif act == prev_act and floor > prev_floor:
             reward += float(floor - prev_floor)
 
@@ -476,10 +489,11 @@ class Sts2Env(gym.Env):
             if removed > 0 and total > 0:
                 reward += removed / total
         if was_combat and current.get("decision") not in ("combat_play", "game_over"):
-            reward += 1.0
+            elite = (previous.get("context") or {}).get("room_type") == "Elite"
+            reward += ELITE_WON if elite else 1.0
 
         if current.get("decision") == "game_over":
-            reward += 10.0 if current.get("victory") else -1.0
+            reward += RUN_WON if current.get("victory") else -1.0
         return reward
 
     @staticmethod
