@@ -1,82 +1,85 @@
 # Slay the Spire 2 PPO Agent
 
-A reinforcement learning agent that plays *Slay the Spire 2*, trained with
-Maskable PPO across many game instances at once. One policy plays all five
-characters (Ironclad, Silent, Defect, Regent, Necrobinder).
+A reinforcement learning agent that plays *Slay the Spire 2*, a deck-building
+roguelike. One policy, trained with Maskable PPO, plays all five characters.
 
-The original *Slay the Spire* (STS1) version, which played through
-CommunicationMod and a rendered game under Xvfb, is on the
+Training is distributed. Many headless copies of the game run in parallel
+Docker containers, and a Go coordinator connects them to a single learner.
+The headless game runs the game's own logic without rendering, at about 170
+decisions/sec per instance. With 24 instances on one 16-core desktop, the
+whole system trains at about 420 steps/sec, limited by CPU.
+
+The coordinator keeps each round of experience until the learner has trained
+on it and saved a checkpoint, so a learner crash doesn't lose any games. Once
+trained, the policy can also play the real, rendered game through a mod, using
+the same observation code as training.
+
+The original *Slay the Spire* version is on the
 [`legacy/sts-1`](../../tree/legacy/sts-1) branch.
 
-## How it works
+## Architecture
 
 ```
- actor containers (x N)                         learner              coordinator (Go)
- ┌───────────────────────────────┐   rollouts   ┌───────────┐ weights ┌───────────┐
- │ headless STS2 ── JSON lines ──│─── gRPC ────>│ PPO update│───────> │ latest     │
- │ (sts2-cli host)   policy      │              └───────────┘         │ version    │
- │                 <─────────────│──────────── new weights ───────────│            │
- └───────────────────────────────┘                                    └───────────┘
+  actors (x N, Python)                coordinator (Go)               learner (Python)
+ ┌─────────────────────┐  rollouts   ┌──────────────────┐  round    ┌──────────────┐
+ │ headless STS2       │────────────>│ rounds: one      │──────────>│ PPO update   │
+ │   + current policy  │             │ rollout / actor  │<── ack ───│ checkpoint   │
+ │                     │<────────────│ latest weights   │<──────────│ publish      │
+ └─────────────────────┘   weights   └──────────────────┘  weights  └──────────────┘
 ```
 
-- **The game runs headless.** [sts2-cli](https://github.com/wuhao21/sts2-cli)
-  (MIT) loads the game's own logic (`sts2.dll`) in a .NET process with the
-  Godot engine stubbed out: no rendering, no Steam client, no network. It talks
-  JSON over stdin/stdout, about 170 decisions per second per game, in ~65 MB.
-  It's built from your installed copy of the game; no game files are in any
-  image (`docker/sts2/`).
-- **Actors** (`run_actor.py`, `environment/run_env.py`) play runs with the
-  current policy and submit each 2048-step rollout to the **coordinator**
-  (`coordinator/`, Go), which holds them in rounds of one per actor.
-- **The learner** (`run_learner.py`) streams each round from the coordinator,
-  trains on it, and publishes the new weights back there for the actors.
-- **To watch it play**, `play_live.py` drives the real, rendered game through
-  the [STS2MCP](https://github.com/Gennadiyev/STS2MCP) mod (MIT) with the same
-  observation code as training.
+| Part | Where | What it does |
+|---|---|---|
+| Headless game | `docker/sts2/` | [sts2-cli](https://github.com/wuhao21/sts2-cli) (MIT) loads the game's `sts2.dll` with the Godot engine stubbed out and talks JSON over stdin/stdout. Built from your own install; no game files ship in any image. |
+| Actors | `run_actor.py`, `environment/` | Play runs with the current weights and submit each rollout to the coordinator. |
+| Coordinator | `coordinator/` | Go gRPC server. Holds each round until the learner acks it, and hands out the latest weights. Actors and the learner only ever talk to it. |
+| Learner | `run_learner.py`, `model/` | Streams a round, trains, checkpoints, publishes the new weights, then acks the round. |
+| Environment | `sts2/` | Observations, the action space, rewards and the network. |
+| Live play | `play_live.py` | Drives the real game through the [STS2MCP](https://github.com/Gennadiyev/STS2MCP) mod (MIT). |
 
-## The environment (`sts2/`)
+## The environment
 
-**Observations** (`sts2/env.py`): fixed-size groups of rows, each row with id
-columns and numeric columns: the player and run (`global`), the hand, enemies
-(with intents and powers), player powers, Defect's orbs, potions, relics, the
-deck, and the options of the current non-combat decision (map nodes, reward
-cards, shop items, event and rest options). Character-specific mechanics have
-their own features (orbs, Regent's stars, Necrobinder's Osty), zero for the
-other characters.
+The observation is a set of fixed-size tables: the player, hand, enemies with
+their intents and powers, powers, orbs, potions, relics, deck, and the options
+of the current decision. Character-specific mechanics get their own features.
 
-**Network** (`sts2/features.py`): every id (card, monster, relic, power...)
-goes through a learned embedding shared everywhere that vocabulary appears;
-each row becomes a fixed-width vector; slot-ordered groups (hand, enemies,
-options) stay in order, because actions point at slots, and sets (deck,
-relics, powers) are mean- and max-pooled. Then 256x256 policy and value heads.
+In the network, each id (card, relic, monster...) has a learned embedding
+shared everywhere it appears. Ordered groups like the hand, enemies and
+options keep their slots, because actions point at slots; sets like the deck
+and relics are pooled. Policy and value heads of 256x256 sit on top. The
+vocabularies are generated from the game's text tables by
+`scripts/generate_sts2_vocab.py`.
 
-**Vocabularies** (`sts2/vocab.json`): generated from the game's own text
-tables by `scripts/generate_sts2_vocab.py`, so every card, relic, potion,
-power, monster, orb, enchantment, affliction and event option has an id.
-Append-only, so a game patch adds names without renumbering a trained policy.
+Actions are one masked discrete space of 148: play card *h* at target *t*,
+use or discard a potion, choose option *k*, end turn, skip or confirm. The
+mask comes from the game state, and the game refuses only about 1 action in
+3,000.
 
-**Actions**: one flat, masked discrete space of 148: end turn, play hand card
-h at target t, use or discard potion p, choose option k, skip/leave, confirm.
-Multi-card selections are one pick per step. The mask comes from the payload
-(`can_play`, reachable map nodes, locked options, affordability); the game
-refuses about 1 action in 3,000, and a refused action is retried without it.
-
-**Rewards**: +1 per floor, +3 per act, +10 for a win, -1 for dying; +1 per
-fight won and the share of enemy HP removed; -3x the share of HP lost, +1x
-healed; -0.005 per action.
+The reward pays for progress (floors, acts, fights won, enemy HP removed, a
+win) and subtracts for HP lost, dying, and a small cost per action.
 
 ## Running it
 
-Everything runs in Docker. See [docs/runbook.md](docs/runbook.md) for setup,
-tests, training, fault tests and watching the policy play the real game. In
-short:
+You need Docker and *Slay the Spire 2* on Steam (the Linux build, pinned to
+the version in `docker/sts2/game-version.sh`; set Steam to update it only on
+launch).
 
 ```bash
+# One-time: build the headless game from your install.
+# Set STS2_GAME_DIR if the game isn't in Flatpak Steam's default library.
 mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner
-docker compose run --rm --build sts2-build              # build the headless game from your install
-NUM_ACTORS=24 docker compose up -d --build learner actor
-docker compose run --rm live                            # watch it play (needs the mod, see the runbook)
+docker compose run --rm --build sts2-build
+
+# Train (about one actor per two cores; resumes from the latest checkpoint)
+NUM_ACTORS=8 docker compose up -d --build learner actor
+docker compose logs -f learner
+
+# Or train in a frozen, separate stack that keeps running while you develop
+NUM_ACTORS=8 scripts/train.sh start      # also: status, logs, update, stop
+
+# Watch the trained policy play the real game (mod setup in the runbook)
+docker compose run --rm live
 ```
 
-Requires *Slay the Spire 2* on Steam (Linux build, pinned to v0.111.1 in
-`docker/sts2/game-version.sh`) and Docker.
+[docs/runbook.md](docs/runbook.md) covers the tests, what healthy logs look
+like, fault tests, throughput measurement and the mod setup.
