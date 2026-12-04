@@ -26,10 +26,10 @@ CommunicationMod and a rendered game under Xvfb, is on the
   It's built from your installed copy of the game; no game files are in any
   image (`docker/sts2/`).
 - **Actors** (`run_actor.py`, `environment/run_env.py`) play runs with the
-  current policy and send each 2048-step rollout to the learner.
-- **The learner** (`learner_server.py`) trains on one rollout per actor, then
-  publishes the new weights to the **coordinator** (`coordinator/`, Go), which
-  hands them to the actors.
+  current policy and submit each 2048-step rollout to the **coordinator**
+  (`coordinator/`, Go), which holds them in rounds of one per actor.
+- **The learner** (`run_learner.py`) streams each round from the coordinator,
+  trains on it, and publishes the new weights back there for the actors.
 - **To watch it play**, `play_live.py` drives the real, rendered game through
   the [STS2MCP](https://github.com/Gennadiyev/STS2MCP) mod (MIT) with the same
   observation code as training.

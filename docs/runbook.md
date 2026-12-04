@@ -140,7 +140,7 @@ compare. Wrong predictions are the useful part.
 ### Crash the learner
 
 ```bash
-docker compose exec learner pkill -9 -f learner_server.py
+docker compose exec learner pkill -9 -f run_learner.py
 ```
 
 `pkill -9` sends SIGKILL to the Python process inside the container: no

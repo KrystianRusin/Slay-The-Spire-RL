@@ -1,19 +1,21 @@
 """The real services, started for a test: the Go coordinator (its binary, as a
-subprocess) and learners (in this process, on their own gRPC servers).
+subprocess) and learners (in this process, each training on its own thread).
 
 The coordinator binary is built into the game image at /opt/sts/bin/coordinator;
 COORDINATOR_BIN points elsewhere. Tests that use the stack fixture skip without it.
 """
 import os
+import re
 import subprocess
 import threading
 import time
 
 import pytest
 
-from learner_server import LearnerService, serve
-from rpc.client import LearnerClient
+from rpc.client import ActorClient
 from rpc.publisher import WeightsPublisher
+from rpc.rounds import Closed, RoundClient
+from run_learner import Learner
 
 COORDINATOR_BIN = os.environ.get("COORDINATOR_BIN", "/opt/sts/bin/coordinator")
 LONG_POLL_SECONDS = 0.5  # the coordinator's, so tests that wait one out stay quick
@@ -24,14 +26,15 @@ WAIT_SECONDS = 30  # for things that should happen; only reached if they don't
 class Coordinator:
     """One run of the coordinator binary. port=0 picks a free port."""
 
-    def __init__(self, port=0):
+    def __init__(self, port=0, round_size=1):
         self.process = subprocess.Popen(
             [COORDINATOR_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            env={**os.environ, "COORDINATOR_PORT": str(port),
+            env={**os.environ, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
                  "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS)})
         line = self.process.stdout.readline()
-        assert "listening on port" in line, line
-        self.port = int(line.rsplit(" ", 1)[1])
+        match = re.search(r"listening on port (\d+)", line)
+        assert match, line
+        self.port = int(match.group(1))
         self.address = f"localhost:{self.port}"
         # Read its log as it comes: a pipe nobody reads fills up, and then the
         # coordinator blocks on its next log line.
@@ -42,6 +45,9 @@ class Coordinator:
     def _read_log(self):
         for line in self.process.stdout:
             self.log.append(line)
+
+    def logged(self, text):
+        return sum(text in line for line in self.log)
 
     def wait(self, timeout):
         """Wait for it to exit; returns its exit code. Its whole log is in self.log after."""
@@ -55,48 +61,72 @@ class Coordinator:
         self.wait(timeout=WAIT_SECONDS)
 
 
+class RunningLearner:
+    """A Learner and the thread running its rounds. error is whatever ended the thread, if anything."""
+
+    def __init__(self, learner):
+        self.learner = learner
+        self.error = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        try:
+            self.learner.run()
+        except Closed:
+            pass  # stopped by the test
+        except Exception as e:  # noqa: BLE001 - handed to the test
+            self.error = e
+
+    def __getattr__(self, name):
+        return getattr(self.learner, name)
+
+
 class Stack:
     def __init__(self):
         self.coordinator = None
-        self._coordinator_port = 0
-        self._learners = []  # (service, server)
+        self._port = 0
+        self._round_size = 1
+        self._learners = []
 
-    def start_coordinator(self):
-        """Start the coordinator, on the same port as the last one if there was one."""
-        self.coordinator = Coordinator(self._coordinator_port)
-        self._coordinator_port = self.coordinator.port
+    def start_coordinator(self, round_size=None):
+        """Start the coordinator, on the same port (and round size) as the last one if there was one."""
+        self._round_size = round_size or self._round_size
+        self.coordinator = Coordinator(self._port, self._round_size)
+        self._port = self.coordinator.port
         return self.coordinator
 
-    def start_learner(self, config, num_actors=1, port=0):
-        """Start a learner that publishes to the coordinator. Returns (service, its port).
+    @property
+    def address(self):
+        return f"localhost:{self._port}"
 
-        The learner can start before the coordinator: it publishes once the
-        coordinator is up. Its training thread is up to the test.
+    def start_learner(self, config, checkpoint_dir=None):
+        """Start a learner that streams rounds from the coordinator and trains on them.
+
+        It can start before the coordinator: it publishes, and asks for its
+        first round, once the coordinator is up.
         """
-        if self._coordinator_port == 0:
+        if self._port == 0:
             self.start_coordinator()
-        publisher = WeightsPublisher(f"localhost:{self._coordinator_port}", heartbeat_seconds=HEARTBEAT_SECONDS)
-        service = LearnerService(config, publisher, num_actors)
-        server, bound = serve(service, port)
-        self._learners.append((service, server))
-        return service, bound
+        learner = Learner(config, WeightsPublisher(self.address, heartbeat_seconds=HEARTBEAT_SECONDS),
+                          RoundClient(self.address), checkpoint_dir)
+        running = RunningLearner(learner)
+        self._learners.append(running)
+        return running
 
-    def stop_learner(self, service):
-        """As if the learner's process died: its server and its publisher both stop."""
-        for entry in self._learners:
-            if entry[0] is service:
-                self._learners.remove(entry)
-                entry[1].stop(grace=None).wait()
-                service.publisher.close()
-                return
-        raise ValueError("not a running learner")
+    def stop_learner(self, running):
+        """As if the learner's process died: it hangs up on the coordinator and publishes nothing more."""
+        self._learners.remove(running)
+        running.rounds.close()
+        running.publisher.close()
+        running.thread.join(timeout=WAIT_SECONDS)
 
-    def client(self, actor_id, learner_port):
-        return LearnerClient(f"localhost:{self._coordinator_port}", f"localhost:{learner_port}", actor_id)
+    def client(self, actor_id):
+        return ActorClient(self.address, actor_id)
 
     def close(self):
-        for service, _ in list(self._learners):
-            self.stop_learner(service)
+        for running in list(self._learners):
+            self.stop_learner(running)
         if self.coordinator is not None:
             self.coordinator.kill()
 
@@ -109,11 +139,19 @@ def eventually(condition, message, timeout=WAIT_SECONDS):
         time.sleep(0.01)
 
 
-def wait_until_published(service, version=None):
-    """Block until the coordinator holds service's version (or the given one)."""
-    version = service.version if version is None else version
-    assert service.publisher.wait_until_confirmed(version, service.run_id, timeout=WAIT_SECONDS), \
-        f"the coordinator never got v{version} from run {service.run_id}"
+def wait_until_published(learner, version=None):
+    """Block until the coordinator holds learner's version (or the given one)."""
+    version = learner.version if version is None else version
+    assert learner.publisher.wait_until_confirmed(version, learner.run_id, timeout=WAIT_SECONDS), \
+        f"the coordinator never got v{version} of run {learner.run_id}"
+
+
+def wait_for_version(learner, version):
+    """Until the learner has trained up to version and the coordinator holds it."""
+    eventually(lambda: learner.version >= version or learner.error is not None,
+               f"learner never reached v{version}")
+    assert learner.error is None, learner.error
+    wait_until_published(learner, version)
 
 
 @pytest.fixture

@@ -1,39 +1,84 @@
-// The contract between actors and the learner.
+// The contract between actors, the learner and the coordinator.
 //
-// Actors play the game and send experience to the learner, which trains on it.
-// The learner publishes each new version of the weights to the coordinator,
-// and actors fetch them from there. Python code is generated from this file at image build time
-// (see docker/game/Dockerfile), and the Go coordinator's code too
-// (docker/coordinator/Dockerfile).
+// The coordinator serves both services; actors and the learner only ever call it,
+// never each other. Generated code isn't committed: the images build it from this file.
 syntax = "proto3";
 
 package sts.v1;
 
-// Where the generated Go code lives (coordinator/gen/stsv1, made at build time).
 option go_package = "sts/coordinator/gen/stsv1;stsv1";
 
-// Served by the Go coordinator: what actors call.
-service Actors {
-  // The current policy. An actor calls this at startup, and after every
-  // rollout with min_version set to wait for the next one (a long poll).
+// ---------------------------------------------------------------- actors
+
+service ActorAPI {
+  // The current weights, or with min_version set, wait for that version (a long poll).
   rpc GetWeights(GetWeightsRequest) returns (Weights);
+  // One finished rollout. Accepted means the coordinator holds it for the learner.
+  rpc SubmitRollout(Rollout) returns (SubmitAck);
 }
 
-// Served by the Go coordinator: what the learner calls.
-service Trainer {
-  // Make these the weights actors get. The newest publish wins; publishing the
-  // same version and run_id again is a no-op, so the learner can repeat it.
-  rpc PublishWeights(Weights) returns (PublishAck);
+message GetWeightsRequest {
+  string actor_id = 1;
+  // Wait up to ~30 s for at least this version; 0 means don't wait. If it doesn't
+  // come in time, the reply has the current version but no weights: ask again.
+  int64 min_version = 2;
+  // The training run the actor last got weights from. If the learner has started
+  // a new run since, the reply comes at once: min_version may never come.
+  string run_id = 3;
+}
 
-  // Which weights the coordinator holds: their version and run_id, without the
-  // weights themselves. The coordinator keeps the weights only in memory, so
-  // after it restarts it has none. The learner calls this every few seconds
-  // and publishes again if the answer isn't what it last published.
+message SubmitAck {
+  bool accepted = 1;
+  string reason = 2;  // why not, or a note (e.g. a repeat of a rollout already held)
+}
+
+// ---------------------------------------------------------------- learner
+
+service LearnerAPI {
+  // One round: its rollouts as they arrive, then the end marker, then the stream closes.
+  rpc StreamRollouts(StreamRolloutsRequest) returns (stream RoundItem);
+  // The round is trained on and checkpointed: the coordinator may delete it.
+  rpc AckRound(AckRoundRequest) returns (AckRoundReply);
+  // Make these the weights actors get. Publishing the same run and version again is a no-op.
+  rpc PublishWeights(Weights) returns (PublishAck);
+  // Which weights the coordinator holds. It keeps them only in memory, so the
+  // learner checks this every few seconds and publishes again if they're gone.
   rpc CurrentVersion(CurrentVersionRequest) returns (WeightsVersion);
 }
 
+message StreamRolloutsRequest {
+  // The round wanted: rollouts played with these weights. Rounds for any other
+  // weights are dropped, as the learner is done with them.
+  string run_id = 1;
+  int64 policy_version = 2;
+  // Which share of the round this learner trains on. Only world_size 1 is served.
+  int32 rank = 3;
+  int32 world_size = 4;
+}
+
+message RoundItem {
+  oneof item {
+    Rollout rollout = 1;
+    RoundEnd end = 2;
+  }
+}
+
+message RoundEnd {
+  string run_id = 1;
+  int64 policy_version = 2;
+}
+
+message AckRoundRequest {
+  string run_id = 1;
+  int64 policy_version = 2;
+}
+
+message AckRoundReply {
+  bool deleted = 1;  // false if the coordinator no longer had the round
+}
+
 message PublishAck {
-  bool replaced = 1;  // false if the coordinator already had exactly this version
+  bool replaced = 1;  // false if the coordinator already held exactly these weights
 }
 
 message CurrentVersionRequest {}
@@ -43,39 +88,16 @@ message WeightsVersion {
   string run_id = 2;  // empty if nothing has been published since the coordinator started
 }
 
-// Served by the Python learner.
-service Learner {
-  // One finished rollout: n_steps of experience made with policy_version.
-  rpc SubmitRollout(Rollout) returns (SubmitAck);
-}
-
-// One numpy array: raw bytes in C order, plus what's needed to rebuild it.
-message Tensor {
-  repeated int64 shape = 1;
-  string dtype = 2;  // numpy dtype name, e.g. "float32", "bool"
-  bytes data = 3;
-}
-
-message GetWeightsRequest {
-  string actor_id = 1;
-  // Wait (up to ~30 s) until the coordinator has at least this version. If it still
-  // doesn't, the reply has only the current version and no weights: ask again.
-  // 0 means don't wait.
-  int64 min_version = 2;
-  // The run_id of the learner this actor last got weights from, empty at first.
-  // If the learner has restarted since, min_version is ignored and the reply
-  // comes at once with the current weights: the version being waited for may never come.
-  string run_id = 3;
-}
+// ---------------------------------------------------------------- shared
 
 message Weights {
   int64 version = 1;
-  bytes state_dict = 2;   // torch.save() of the policy's state_dict
-  PolicyConfig config = 3; // how to build the network these weights fit, and the PPO settings
-  string run_id = 4;      // new every time the learner process starts
+  string run_id = 2;         // the training run: new on a fresh start, kept when resuming a checkpoint
+  bytes state_dict = 3;      // torch.save() of the policy's state_dict
+  PolicyConfig config = 4;   // how to build the network these weights fit
 }
 
-// Mirrors model/policy.py TrainingConfig. The learner owns it; actors build from it.
+// Mirrors model/policy.py TrainingConfig.
 message PolicyConfig {
   int32 n_steps = 1;
   double gamma = 2;
@@ -90,25 +112,28 @@ message PolicyConfig {
   double reward_scale = 11;
 }
 
+// n_steps of experience, played with the weights (run_id, policy_version).
 // Every Tensor has n_steps as its first dimension.
 message Rollout {
   string actor_id = 1;
-  int64 policy_version = 2;  // the Weights.version the actor played with
-  int32 n_steps = 3;
+  string run_id = 2;
+  int64 policy_version = 3;
+  int32 n_steps = 4;
 
-  map<string, Tensor> observations = 4;  // one entry per observation key (deck, hand, map, ...)
-  Tensor action_masks = 5;               // legal actions at each step (bool), what log_probs were computed over
-  Tensor actions = 6;
-  Tensor log_probs = 7;                  // log P_old(action) under policy_version
-  Tensor values = 8;
-  Tensor rewards = 9;
-  Tensor dones = 10;
-  Tensor advantages = 11;
-  Tensor returns = 12;
+  map<string, Tensor> observations = 5;
+  Tensor action_masks = 6;   // the legal actions log_probs were computed over
+  Tensor actions = 7;
+  Tensor log_probs = 8;
+  Tensor values = 9;
+  Tensor rewards = 10;
+  Tensor dones = 11;
+  Tensor advantages = 12;
+  Tensor returns = 13;
 }
 
-message SubmitAck {
-  bool accepted = 1;
-  string reason = 2;  // why it was rejected, if it was
-  string run_id = 3;  // the learner process that now holds the rollout (or refused it)
+// A numpy array: raw bytes in C order, with its shape and dtype name (e.g. "float32").
+message Tensor {
+  repeated int64 shape = 1;
+  string dtype = 2;
+  bytes data = 3;
 }

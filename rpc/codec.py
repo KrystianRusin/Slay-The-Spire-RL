@@ -14,7 +14,7 @@ import torch
 from model.policy import TrainingConfig
 from rpc import learner_pb2 as pb
 
-# A rollout is ~14 MB (mostly observations), over gRPC's 4 MB default.
+# A rollout is ~25 MB (mostly observations), over gRPC's 4 MB default.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 GRPC_OPTIONS = [
     ("grpc.max_send_message_length", MAX_MESSAGE_BYTES),
@@ -48,10 +48,10 @@ def tensor_to_array(tensor):
     return array.reshape(tuple(tensor.shape)).copy()
 
 
-def rollout_to_proto(buffer, actor_id, policy_version):
-    """Pack the filled part of a CustomRolloutBuffer into a Rollout message."""
+def rollout_to_proto(buffer, actor_id, run_id, policy_version):
+    """Pack the filled part of a CustomRolloutBuffer, played with weights (run_id, policy_version)."""
     n = buffer.pos
-    message = pb.Rollout(actor_id=actor_id, policy_version=policy_version, n_steps=n)
+    message = pb.Rollout(actor_id=actor_id, run_id=run_id, policy_version=policy_version, n_steps=n)
     for key, array in buffer.observations.items():
         message.observations[key].CopyFrom(array_to_tensor(array[:n]))
     for field, attribute in BUFFER_FIELDS.items():
@@ -69,6 +69,7 @@ def rollout_from_proto(message):
     n = message.n_steps
     rollout = {
         "actor_id": message.actor_id,
+        "run_id": message.run_id,
         "policy_version": message.policy_version,
         "n_steps": n,
         "observations": {key: tensor_to_array(t) for key, t in message.observations.items()},

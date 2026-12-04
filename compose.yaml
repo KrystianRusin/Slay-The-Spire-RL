@@ -6,14 +6,14 @@
 #   2. Check the game runs, with a random bot:
 #        docker compose up --build sts2-random
 #        cat run/sts2-random/summary.json
-#   3. Train: actors play with the current policy and send rollouts to the
-#      learner over gRPC; the learner trains on each round and publishes the
-#      new weights to the coordinator, which hands them to the actors
-#      (compose starts the coordinator for you):
+#   3. Train: actors play with the current policy and submit rollouts to the
+#      coordinator over gRPC; the learner streams each round from it, trains,
+#      and publishes the new weights there for the actors (compose starts the
+#      coordinator for you):
 #        NUM_ACTORS=16 docker compose up --build learner actor
 #        tail -f run/sts2-actors/*/episodes.jsonl   # one folder per actor, named by its id
-#      Set the actor count with NUM_ACTORS, not --scale: the learner waits for
-#      exactly NUM_ACTORS rollouts per round, and --scale doesn't tell it.
+#      Set the actor count with NUM_ACTORS, not --scale: a round is exactly
+#      NUM_ACTORS rollouts, and --scale doesn't tell the coordinator.
 #   4. Watch the trained policy play the real game (mod setup: docs/runbook.md):
 #        docker compose run --rm live
 #
@@ -44,15 +44,18 @@ x-sts2-runtime: &sts2-runtime
 
 services:
   coordinator:
-    # Hands out the learner's latest weights to actors (Go, its own small image).
+    # Between actors and the learner: holds each round of rollouts until the
+    # learner has trained on it, and hands the learner's latest weights to
+    # actors (Go, its own small image).
     build:
       context: .
       dockerfile: docker/coordinator/Dockerfile
     image: sts-coordinator:${STS2_TAG:-dev}
     init: true
-    restart: unless-stopped        # it holds nothing on disk; the learner re-publishes to it
+    restart: unless-stopped        # holds nothing on disk yet; the learner re-publishes its weights to it
     environment:
       COORDINATOR_PORT: "50052"
+      COORDINATOR_ROUND_SIZE: ${NUM_ACTORS:-1}  # rollouts per training round: one per actor
 
   sts2-build:
     # One-shot: compiles the headless host from the game files into run/sts2-host.
@@ -91,8 +94,7 @@ services:
       - ${STS2_RUN_DIR:-./run}/sts2-actors:/instances
     environment:
       STS2_INSTANCE_ROOT: /instances  # each container uses /instances/<its hostname>
-      LEARNER_ADDR: learner:50051     # compose gives each service a hostname = its name
-      COORDINATOR_ADDR: coordinator:50052
+      COORDINATOR_ADDR: coordinator:50052  # compose gives each service a hostname = its name
       STS2_ASCENSION: ${STS2_ASCENSION:-0}
       STS2_ALLOW_ANY_VERSION: ${STS2_ALLOW_ANY_VERSION:-0}
       # One game and one policy per container: keep torch to one thread so
@@ -100,14 +102,14 @@ services:
       OMP_NUM_THREADS: "1"
     deploy:
       replicas: ${NUM_ACTORS:-1}
-    depends_on:
+    depends_on:  # so `up actor` brings up the whole stack
       - learner
       - coordinator
 
   learner:
     <<: *sts2-runtime
     # Same image, but no game: skip the game-check entrypoint and run the learner.
-    entrypoint: ["python3", "/opt/sts/app/learner_server.py"]
+    entrypoint: ["python3", "/opt/sts/app/run_learner.py"]
     restart: unless-stopped        # after a crash it comes back and resumes from its checkpoint
     volumes:
       - ${STS2_RUN_DIR:-./run}/sts2-learner:/learner     # checkpoints survive the container; delete them to start over
@@ -116,8 +118,6 @@ services:
     environment:
       COORDINATOR_ADDR: coordinator:50052
       LEARNER_CHECKPOINT_DIR: /learner/checkpoints
-      LEARNER_PORT: "50051"
-      LEARNER_NUM_ACTORS: ${NUM_ACTORS:-1}  # rollouts per training round: one per actor
       LEARNER_N_STEPS: ${LEARNER_N_STEPS:-}         # shorter rollouts for quick test runs
 
   live:

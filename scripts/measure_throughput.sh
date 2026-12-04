@@ -43,7 +43,7 @@ for n in $COUNTS; do
     sleep 15
   done
 
-  docker stats --no-stream --format '   {{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' | grep slay-the-spire | tee -a "$OUT"
+  docker stats --no-stream --format '   {{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' | grep -E '^ *sts2-' | tee -a "$OUT"
   round_lines | head -n "$want" | sed 's/^/   /' | tee -a "$OUT"
   # Mean over the measured rounds (all but the first).
   round_lines | head -n "$want" | tail -n +2 | awk -v n="$n" '

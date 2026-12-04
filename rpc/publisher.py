@@ -1,18 +1,13 @@
-"""The learner's side of the coordinator's Trainer service: keeps the coordinator
-holding the learner's newest weights.
+"""Keeps the coordinator holding the learner's newest weights.
 
-The learner hands each new version to publish(), which returns at once. A
-background thread then makes the coordinator hold those weights, and keeps
-checking that it still does: every HEARTBEAT_SECONDS it asks the coordinator
-which version it has (a few bytes) and publishes again only if the answer is
-wrong. The coordinator keeps weights only in memory, so after it restarts it
-has none, and without the check nothing would ever send them again: actors
-can't play without weights, so no rollouts arrive, so no round finishes, so
-the learner never publishes.
+publish() returns at once; a background thread makes the coordinator hold the
+weights, then every HEARTBEAT_SECONDS asks which version it has (a few bytes)
+and publishes again only if the answer is wrong. The coordinator keeps
+weights only in memory, and actors can't play without them, so without this
+check a coordinator restart would stall training for good.
 
-Both cases are one check. A new version, a coordinator that restarted, and a
-coordinator that couldn't be reached last time all show up as "the coordinator
-doesn't have what I last published", and are fixed the same way.
+A new version, a restarted coordinator and an unreachable one all look the
+same, "it doesn't hold what I last published", and are fixed the same way.
 """
 import sys
 import threading
@@ -38,7 +33,7 @@ class WeightsPublisher:
         self.address = address
         self.heartbeat_seconds = heartbeat_seconds
         self._channel = grpc.insecure_channel(address, options=GRPC_OPTIONS)
-        self._stub = learner_pb2_grpc.TrainerStub(self._channel)
+        self._stub = learner_pb2_grpc.LearnerAPIStub(self._channel)
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)  # new weights to send, or closing
         self._latest = None  # the pb.Weights the coordinator should hold

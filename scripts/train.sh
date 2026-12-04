@@ -12,6 +12,9 @@
 #   STS2_TAG=train            images sts2-game:train and sts-coordinator:train, which only
 #                             `update` rebuilds; dev builds retag :dev and leave these alone
 #   STS2_RUN_DIR=./run/train  its own checkpoints and actor folders
+#   run/train/compose.yaml    a copy of compose.yaml taken whenever the images are
+#                             built, so the services always match the frozen images
+#                             even while compose.yaml changes in the working tree
 # so `docker compose up --build ...` for development starts a separate stack
 # (project sts2, tag dev, ./run) next to it.
 #
@@ -24,19 +27,29 @@ cd "$(dirname "$0")/.."
 
 export STS2_TAG=train STS2_RUN_DIR=./run/train
 export NUM_ACTORS=${NUM_ACTORS:-8}
-COMPOSE=(docker compose -p sts2-train)
+FROZEN_COMPOSE=run/train/compose.yaml
+# --project-directory . keeps the relative paths in the copy (./run, build
+# contexts) pointing at the repo root, as they do in the original.
+COMPOSE=(docker compose -p sts2-train -f "$FROZEN_COMPOSE" --project-directory .)
+
+# Build the frozen images from the current code, and freeze compose.yaml with them.
+build_frozen() {
+  mkdir -p run/train
+  cp compose.yaml "$FROZEN_COMPOSE"
+  "${COMPOSE[@]}" build learner coordinator
+}
 
 case "${1:-}" in
   start)
     mkdir -p run/train/sts2-actors run/train/sts2-learner
-    if ! docker image inspect sts2-game:train >/dev/null 2>&1; then
-      "${COMPOSE[@]}" build learner coordinator
+    if ! docker image inspect sts2-game:train >/dev/null 2>&1 || [[ ! -f "$FROZEN_COMPOSE" ]]; then
+      build_frozen
     fi
     "${COMPOSE[@]}" up -d learner actor
     echo "Training with $NUM_ACTORS actors. Follow it with: scripts/train.sh logs"
     ;;
   update)
-    "${COMPOSE[@]}" build learner coordinator
+    build_frozen
     "${COMPOSE[@]}" up -d learner actor
     ;;
   stop)

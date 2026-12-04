@@ -7,7 +7,7 @@ import torch as th
 
 pytest.importorskip("rpc.learner_pb2", reason="generate it from rpc/learner.proto first")
 
-from learner_server import LearnerService  # noqa: E402
+from run_learner import Learner  # noqa: E402
 from model import checkpoint  # noqa: E402
 from model.policy import TrainingConfig, make_model  # noqa: E402
 from rpc.codec import rollout_from_proto, rollout_to_proto, state_dict_digest  # noqa: E402
@@ -17,25 +17,33 @@ CONFIG = TrainingConfig(n_steps=128, policy_layers=(32,), value_layers=(16,))
 
 
 class Recorder:
-    """Stands in for the coordinator: keeps what the learner publishes."""
+    """Stands in for the coordinator: keeps what the learner publishes and acks."""
 
     def __init__(self):
         self.published = []
+        self.acked = []
 
     def publish(self, weights):
         self.published.append(weights)
 
+    def ack(self, run_id, version):
+        self.acked.append((run_id, version))
+
+
+def LearnerService(config, recorder, checkpoint_dir=None):
+    return Learner(config, recorder, recorder, checkpoint_dir)
+
 
 def played_by(service):
-    return rollout_from_proto(rollout_to_proto(play(service.model), "actor-a", service.version))
+    return rollout_from_proto(rollout_to_proto(play(service.model), "actor-a", service.run_id, service.version))
 
 
 def train_one_round(service, seed, rollout=None):
     """One update, by default on a rollout played with the service's current weights."""
     rollout = rollout or played_by(service)
     np.random.seed(seed)  # the minibatch order
-    service._last_arrival = service._first_arrival = 0.0
-    service._train_round([rollout])
+    service._arrival_spread = 0.0
+    service.train_round([rollout])
 
 
 def optimizer_tensors(service):
@@ -51,13 +59,53 @@ def test_without_a_checkpoint_folder_it_starts_fresh_and_saves_nothing(tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_fresh_start_saves_v0_so_a_crash_before_the_first_update_resumes_the_same_run(tmp_path):
+    first = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
+
+    resumed = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
+
+    assert [v for v, _ in checkpoint.list_checkpoints(str(tmp_path))] == [0]
+    assert (resumed.version, resumed.run_id) == (0, first.run_id)
+    assert state_dict_digest(resumed.policy.state_dict()) == state_dict_digest(first.policy.state_dict())
+
+
+def test_a_fresh_start_is_a_new_training_run(tmp_path):
+    one = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path / "a"))
+    other = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path / "b"))
+
+    assert one.run_id != other.run_id
+
+
+def test_a_checkpoint_from_before_run_ids_resumes_under_a_new_one(tmp_path):
+    model = make_model(CONFIG)
+    checkpoint.save_checkpoint(str(tmp_path), 4, model, CONFIG, run_id=None)
+
+    resumed = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
+
+    assert resumed.version == 4 and resumed.run_id
+
+
+def test_the_round_is_acked_only_after_the_checkpoint_and_the_publish(tmp_path, monkeypatch):
+    recorder = Recorder()
+    service = LearnerService(CONFIG, recorder, checkpoint_dir=str(tmp_path))
+    events = []
+    save = checkpoint.save_checkpoint
+    monkeypatch.setattr(checkpoint, "save_checkpoint", lambda *a, **k: events.append("checkpoint") or save(*a, **k))
+    monkeypatch.setattr(recorder, "publish", lambda w: events.append(f"publish v{w.version}"))
+    monkeypatch.setattr(recorder, "ack", lambda run_id, version: events.append(f"ack v{version}"))
+
+    train_one_round(service, seed=0)
+
+    assert events == ["checkpoint", "publish v1", "ack v0"]
+
+
 def test_a_restarted_learner_resumes_with_the_same_weights_and_optimizer(tmp_path):
     first = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
     train_one_round(first, seed=0)
 
     resumed = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
 
-    assert resumed.version == 1
+    assert (resumed.version, resumed.run_id) == (1, first.run_id)
     assert state_dict_digest(resumed.policy.state_dict()) == state_dict_digest(first.policy.state_dict())
     # What actors get: the resumed learner's first publish is the first one's last.
     assert resumed.publisher.published[0].state_dict == first.publisher.published[-1].state_dict
@@ -89,7 +137,7 @@ def test_resuming_trains_exactly_like_never_stopping(tmp_path):
 def test_only_the_newest_three_are_kept(tmp_path):
     model = make_model(CONFIG)
     for version in range(1, 6):
-        checkpoint.save_checkpoint(str(tmp_path), version, model, CONFIG)
+        checkpoint.save_checkpoint(str(tmp_path), version, model, CONFIG, "run-a")
 
     assert [v for v, _ in checkpoint.list_checkpoints(str(tmp_path))] == [3, 4, 5]
     assert sorted(os.listdir(tmp_path)) == ["v000003.pt", "v000004.pt", "v000005.pt"]
@@ -97,12 +145,12 @@ def test_only_the_newest_three_are_kept(tmp_path):
 
 def test_a_half_written_save_is_ignored_then_cleaned_up(tmp_path):
     model = make_model(CONFIG)
-    checkpoint.save_checkpoint(str(tmp_path), 1, model, CONFIG)
+    checkpoint.save_checkpoint(str(tmp_path), 1, model, CONFIG, "run-a")
     (tmp_path / "v000002.pt.tmp").write_bytes(b"the learner died here")
 
     assert checkpoint.load_latest(str(tmp_path))["version"] == 1
 
-    checkpoint.save_checkpoint(str(tmp_path), 2, model, CONFIG)
+    checkpoint.save_checkpoint(str(tmp_path), 2, model, CONFIG, "run-a")
     assert sorted(os.listdir(tmp_path)) == ["v000001.pt", "v000002.pt"]
 
 

@@ -1,7 +1,8 @@
 """Save and load the learner's training state, so a restart carries on where it stopped.
 
 A checkpoint holds the policy weights, the optimizer state (Adam's running
-averages), the version number and the config. Files are named v000123.pt and
+averages), the version number, the config, and the training run's ID (which
+names these weights' run, so it stays the same across resumes). Files are named v000123.pt and
 only the newest few are kept.
 
 Each file is written under a temporary name and then renamed. A rename is all
@@ -41,13 +42,14 @@ def list_checkpoints(directory):
     return sorted(found)
 
 
-def save_checkpoint(directory, version, model, config, keep=KEEP):
+def save_checkpoint(directory, version, model, config, run_id, keep=KEEP):
     """Write version's checkpoint, then delete all but the newest keep. Returns its path."""
     os.makedirs(directory, exist_ok=True)
     path = checkpoint_path(directory, version)
     temp = path + _TEMP_SUFFIX
     state = {
         "version": version,
+        "run_id": run_id,
         "config": dataclasses.asdict(config),
         "policy": model.policy.state_dict(),
         "optimizer": model.policy.optimizer.state_dict(),

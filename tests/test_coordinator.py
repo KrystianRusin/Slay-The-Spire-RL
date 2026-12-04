@@ -18,7 +18,8 @@ from model.policy import TrainingConfig, make_model  # noqa: E402
 from rpc import learner_pb2 as pb  # noqa: E402
 from rpc import learner_pb2_grpc  # noqa: E402
 from rpc.codec import (GRPC_OPTIONS, config_from_proto, config_to_proto,  # noqa: E402
-                       decode_state_dict, encode_state_dict, state_dict_digest)
+                       decode_state_dict, encode_state_dict, rollout_to_proto, state_dict_digest)
+from tests.rollouts import fill, make_buffer  # noqa: E402
 from tests.stack import COORDINATOR_BIN, LONG_POLL_SECONDS, Coordinator  # noqa: E402
 
 CONFIG = TrainingConfig(n_steps=16, policy_layers=(32,), value_layers=(16,))
@@ -28,13 +29,30 @@ if not os.path.exists(COORDINATOR_BIN):
 
 
 @pytest.fixture
-def coordinator():
-    """A running coordinator on a free port: (Coordinator, actors stub, trainer stub)."""
-    running = Coordinator()
-    channel = grpc.insecure_channel(running.address, options=GRPC_OPTIONS)
-    yield running, learner_pb2_grpc.ActorsStub(channel), learner_pb2_grpc.TrainerStub(channel)
-    channel.close()
-    running.kill()
+def start():
+    """Starts coordinators on free ports: start(round_size) -> (Coordinator, actor stub, learner stub)."""
+    started = []
+
+    def start(round_size=2):
+        running = Coordinator(round_size=round_size)
+        channel = grpc.insecure_channel(running.address, options=GRPC_OPTIONS)
+        started.append((running, channel))
+        return running, learner_pb2_grpc.ActorAPIStub(channel), learner_pb2_grpc.LearnerAPIStub(channel)
+
+    yield start
+    for running, channel in started:
+        channel.close()
+        running.kill()
+
+
+@pytest.fixture
+def coordinator(start):
+    return start()
+
+
+@pytest.fixture
+def rollout(observation_space):
+    return fill(make_buffer(observation_space, size=16))
 
 
 def weights(version, run_id, model=None):
@@ -48,11 +66,20 @@ def fetch(actors, min_version=0, run_id="", timeout=10):
                              timeout=timeout)
 
 
+def stream(learner, run_id="run-a", version=0, world_size=1, timeout=10):
+    """Everything the coordinator streams for a round: actor ids, then "end"."""
+    request = pb.StreamRolloutsRequest(run_id=run_id, policy_version=version, world_size=world_size)
+    return [item.rollout.actor_id if item.HasField("rollout") else "end"
+            for item in learner.StreamRollouts(request, timeout=timeout)]
+
+
+# Weights.
+
 def test_an_actor_gets_exactly_what_the_learner_published(coordinator):
-    _, actors, trainer = coordinator
+    _, actors, learner = coordinator
     model = make_model(CONFIG)
 
-    ack = trainer.PublishWeights(weights(3, "run-a", model))
+    ack = learner.PublishWeights(weights(3, "run-a", model))
     reply = fetch(actors)
 
     assert ack.replaced
@@ -62,22 +89,22 @@ def test_an_actor_gets_exactly_what_the_learner_published(coordinator):
 
 
 def test_a_waiting_actor_gets_the_next_version_as_soon_as_it_is_published(coordinator):
-    _, actors, trainer = coordinator
-    trainer.PublishWeights(weights(0, "run-a"))
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
     result = {}
     waiter = threading.Thread(target=lambda: result.update(reply=fetch(actors, min_version=1, run_id="run-a")))
     waiter.start()
     time.sleep(0.2)
 
-    trainer.PublishWeights(weights(1, "run-a"))
+    learner.PublishWeights(weights(1, "run-a"))
     waiter.join(timeout=5)
 
     assert result["reply"].version == 1 and result["reply"].HasField("config")
 
 
 def test_after_the_long_poll_the_reply_has_the_version_but_no_weights(coordinator):
-    _, actors, trainer = coordinator
-    trainer.PublishWeights(weights(0, "run-a"))
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
 
     started = time.monotonic()
     reply = fetch(actors, min_version=1, run_id="run-a")
@@ -86,9 +113,9 @@ def test_after_the_long_poll_the_reply_has_the_version_but_no_weights(coordinato
     assert reply.version == 0 and not reply.HasField("config") and not reply.state_dict
 
 
-def test_an_actor_from_an_earlier_learner_run_is_answered_at_once(coordinator):
-    _, actors, trainer = coordinator
-    trainer.PublishWeights(weights(5, "run-b"))
+def test_an_actor_from_an_earlier_training_run_is_answered_at_once(coordinator):
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(5, "run-b"))
 
     reply = fetch(actors, min_version=6, run_id="run-a", timeout=LONG_POLL_SECONDS / 2)
 
@@ -96,30 +123,128 @@ def test_an_actor_from_an_earlier_learner_run_is_answered_at_once(coordinator):
 
 
 def test_republishing_the_same_version_is_a_no_op(coordinator):
-    _, _, trainer = coordinator
+    _, _, learner = coordinator
 
-    assert trainer.PublishWeights(weights(1, "run-a")).replaced
-    assert not trainer.PublishWeights(weights(1, "run-a")).replaced
+    assert learner.PublishWeights(weights(1, "run-a")).replaced
+    assert not learner.PublishWeights(weights(1, "run-a")).replaced
 
 
 def test_weights_without_a_config_are_refused(coordinator):
-    _, _, trainer = coordinator
+    _, _, learner = coordinator
 
     with pytest.raises(grpc.RpcError) as error:
-        trainer.PublishWeights(pb.Weights(version=1, run_id="run-a", state_dict=b"x"))
+        learner.PublishWeights(pb.Weights(version=1, run_id="run-a", state_dict=b"x"))
 
     assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
 
 def test_it_reports_which_version_it_holds(coordinator):
-    _, _, trainer = coordinator
-    empty = trainer.CurrentVersion(pb.CurrentVersionRequest())
+    _, _, learner = coordinator
+    empty = learner.CurrentVersion(pb.CurrentVersionRequest())
 
-    trainer.PublishWeights(weights(4, "run-a"))
-    held = trainer.CurrentVersion(pb.CurrentVersionRequest())
+    learner.PublishWeights(weights(4, "run-a"))
+    held = learner.CurrentVersion(pb.CurrentVersionRequest())
 
     assert (empty.version, empty.run_id) == (0, "")
     assert (held.version, held.run_id) == (4, "run-a")
+
+
+# Rollouts and rounds.
+
+def test_a_stale_rollout_is_refused(coordinator, rollout):
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(1, "run-a"))
+
+    ack = actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 0))
+
+    assert not ack.accepted
+    assert "stale: made with v0 of run run-a, the round is for v1 of run run-a" in ack.reason
+
+
+def test_a_rollout_from_another_training_run_is_refused(coordinator, rollout):
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-new"))
+
+    ack = actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-old", 0))
+
+    assert not ack.accepted and "stale" in ack.reason
+
+
+def test_a_rollout_without_action_masks_is_refused(coordinator, rollout):
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
+    message = rollout_to_proto(rollout, "actor-a", "run-a", 0)
+    message.ClearField("action_masks")
+
+    ack = actors.SubmitRollout(message)
+
+    assert not ack.accepted and "action masks" in ack.reason
+
+
+def test_a_full_round_refuses_another_actor(start, rollout):
+    _, actors, learner = start(round_size=1)
+    learner.PublishWeights(weights(0, "run-a"))
+    assert actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 0)).accepted
+
+    ack = actors.SubmitRollout(rollout_to_proto(rollout, "actor-b", "run-a", 0))
+
+    assert not ack.accepted and "full" in ack.reason
+
+
+def test_the_same_actor_again_is_accepted_but_held_once(coordinator, rollout):
+    running, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
+    message = rollout_to_proto(rollout, "actor-a", "run-a", 0)
+
+    first, again = actors.SubmitRollout(message), actors.SubmitRollout(message)  # a retry after a lost ack
+    actors.SubmitRollout(rollout_to_proto(rollout, "actor-b", "run-a", 0))
+
+    assert first.accepted and again.accepted and "already holding" in again.reason
+    assert stream(learner) == ["actor-a", "actor-b", "end"]
+
+
+def test_before_any_weights_a_submit_is_unavailable_so_the_actor_retries(coordinator, rollout):
+    _, actors, _ = coordinator
+
+    with pytest.raises(grpc.RpcError) as error:
+        actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 0))
+
+    assert error.value.code() == grpc.StatusCode.UNAVAILABLE
+
+
+def test_a_round_is_streamed_until_acked(coordinator, rollout):
+    running, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
+    for actor in ("actor-a", "actor-b"):
+        actors.SubmitRollout(rollout_to_proto(rollout, actor, "run-a", 0))
+
+    first = stream(learner)
+    again = stream(learner)  # as a learner that died before acking would
+    ack = learner.AckRound(pb.AckRoundRequest(run_id="run-a", policy_version=0))
+
+    assert first == again == ["actor-a", "actor-b", "end"]
+    assert ack.deleted
+    assert not learner.AckRound(pb.AckRoundRequest(run_id="run-a", policy_version=0)).deleted
+
+
+def test_a_stream_waits_for_the_round_to_fill(coordinator, rollout):
+    _, actors, learner = coordinator
+    learner.PublishWeights(weights(0, "run-a"))
+    actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 0))
+
+    with pytest.raises(grpc.RpcError) as error:
+        stream(learner, timeout=0.5)  # only 1 of 2 is in
+
+    assert error.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+
+
+def test_more_than_one_learner_is_unimplemented(coordinator):
+    _, _, learner = coordinator
+
+    with pytest.raises(grpc.RpcError) as error:
+        stream(learner, world_size=2)
+
+    assert error.value.code() == grpc.StatusCode.UNIMPLEMENTED
 
 
 def test_it_stops_cleanly_on_sigterm(coordinator):
