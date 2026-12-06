@@ -217,6 +217,25 @@ def live_enemies(state):
 ACT_CLEARED = 15.0
 ELITE_WON = 3.0
 RUN_WON = 30.0
+# A boss fight is mostly won or lost outright. Paying more for each share of a
+# boss's HP removed gives partial credit: getting it to 30% beats 70%.
+BOSS_DAMAGE_WEIGHT = 4.0
+# Paid on walking into a boss fight, times the share of max HP still left, so
+# HP spent carelessly in the act costs something at the fight that matters.
+BOSS_ARRIVAL_HP = 5.0
+# Each point of HP lost costs as much as each point healed pays, as a share of
+# max HP. Symmetric on purpose: then HP only says *when* damage happened. With
+# losses weighted more than heals, every hit was a standing penalty, which
+# pushed the policy to block instead of kill, and to rest instead of upgrade.
+HP_WEIGHT = 2.0
+# Paid for killing an enemy, times its share of the fight's total HP, so all of
+# a fight's kills add up to KILL_BONUS. Damage pays the same however it's
+# spread; this makes finishing an enemy off worth more than chipping a healthy
+# one. HP-share scaling keeps small summons cheap, so farming them doesn't pay.
+KILL_BONUS = 1.0
+# Decisions that happen inside a fight (choosing cards to discard, exhaust...)
+# without ending it.
+MID_FIGHT_DECISIONS = {"card_select"}
 
 
 def progress(state):
@@ -245,6 +264,8 @@ class Sts2Env(gym.Env):
     def begin_run(self, character, ascension=0):
         self.character, self.ascension = character, ascension
         self.state = None
+        self._fight = None  # (act, floor) of the fight in progress
+        self._fight_hp = {}  # enemy index -> max HP, for every enemy seen in that fight
         self._new_decision()
 
     def _new_decision(self):
@@ -456,8 +477,11 @@ class Sts2Env(gym.Env):
         to climb before it ever clears a floor:
           +1 per floor climbed, +ACT_CLEARED per act cleared (its boss beaten),
           +RUN_WON for winning the run, -1 for dying
-          +1 for winning a fight (+ELITE_WON for an elite), + the share of enemy HP removed
-          -3 x the share of max HP lost, +1 x the share healed
+          +1 for winning a fight (+ELITE_WON for an elite)
+          + the share of the fight's enemy HP removed (x BOSS_DAMAGE_WEIGHT in a boss fight)
+          +KILL_BONUS x a killed enemy's share of the fight's HP
+          +BOSS_ARRIVAL_HP x the share of max HP left, on entering a boss fight
+          +/-HP_WEIGHT x the share of max HP healed or lost
           -0.005 per action, so dithering costs something
 
         Beating a boss is worth about as much as the floors that led to it: with
@@ -478,23 +502,50 @@ class Sts2Env(gym.Env):
         prev_player, player = previous.get("player") or {}, current.get("player") or {}
         max_hp = max(_f(player.get("max_hp")), 1.0)
         if prev_player and player:
-            delta = _f(player.get("hp")) - _f(prev_player.get("hp"))
-            reward += 3.0 * delta / max_hp if delta < 0 else 1.0 * delta / max_hp
+            reward += HP_WEIGHT * (_f(player.get("hp")) - _f(prev_player.get("hp"))) / max_hp
 
         was_combat = previous.get("decision") == "combat_play"
-        if was_combat and current.get("decision") == "combat_play" and (act, floor) == (prev_act, prev_floor):
-            before = live_enemies(previous)
-            removed = sum(_f(e.get("hp")) for e in before) - sum(_f(e.get("hp")) for e in live_enemies(current))
-            total = sum(_f(e.get("max_hp")) for e in before)
-            if removed > 0 and total > 0:
-                reward += removed / total
-        if was_combat and current.get("decision") not in ("combat_play", "game_over"):
+        decision = current.get("decision")
+        # Won: the fight went straight to whatever follows it. Not a choice made
+        # mid-fight (discard, exhaust): that once paid the win bonus every time,
+        # so cards that discard were worth playing for it alone.
+        won = was_combat and decision not in ("combat_play", "game_over", *MID_FIGHT_DECISIONS)
+        same_fight = was_combat and decision == "combat_play" and (act, floor) == (prev_act, prev_floor)
+        if same_fight or won:
+            reward += self._damage_and_kills(previous, None if won else current)
+        entered_boss = (decision == "combat_play" and not was_combat
+                        and (current.get("context") or {}).get("room_type") == "Boss"
+                        and (previous.get("context") or {}).get("room_type") != "Boss")
+        if entered_boss and player:
+            reward += BOSS_ARRIVAL_HP * _f(player.get("hp")) / max_hp
+        if won:
             elite = (previous.get("context") or {}).get("room_type") == "Elite"
             reward += ELITE_WON if elite else 1.0
 
-        if current.get("decision") == "game_over":
+        if decision == "game_over":
             reward += RUN_WON if current.get("victory") else -1.0
         return reward
+
+    def _damage_and_kills(self, previous, current):
+        """Damage and kill rewards between two payloads of one fight; current None: the fight was won,
+        so every enemy still standing in previous died."""
+        fight = progress(previous)
+        if fight != self._fight:
+            self._fight, self._fight_hp = fight, {}
+        before = live_enemies(previous)
+        for state in (previous, current):
+            for e in (state or {}).get("enemies") or []:
+                self._fight_hp[e.get("index")] = max(self._fight_hp.get(e.get("index"), 0.0), _f(e.get("max_hp")))
+        total = sum(self._fight_hp.values())
+        if total <= 0:
+            return 0.0
+        # Enemies alive afterwards, by index. One that's dead or gone (or every
+        # one, when the fight was won) is at 0: the blow that killed it counts.
+        after = {e.get("index"): _f(e.get("hp")) for e in live_enemies(current)} if current else {}
+        removed = sum(_f(e.get("hp")) - after.get(e.get("index"), 0.0) for e in before)
+        killed = sum(_f(e.get("max_hp")) for e in before if e.get("index") not in after)
+        boss = (previous.get("context") or {}).get("room_type") == "Boss"
+        return (BOSS_DAMAGE_WEIGHT if boss else 1.0) * max(removed, 0.0) / total + KILL_BONUS * killed / total
 
     @staticmethod
     def is_done(state):

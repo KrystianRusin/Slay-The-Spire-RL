@@ -75,7 +75,9 @@ def load_latest(directory):
         return None
     _, path = checkpoints[-1]
     # weights_only: only tensors and plain containers, never arbitrary pickled objects.
-    state = torch.load(path, weights_only=True)
+    # map_location: a checkpoint saved by a GPU learner loads anywhere (restore
+    # copies the weights onto the model's own device).
+    state = torch.load(path, weights_only=True, map_location="cpu")
     state["config"] = TrainingConfig(**{
         key: tuple(value) if isinstance(value, list) else value
         for key, value in state["config"].items()

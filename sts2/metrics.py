@@ -19,6 +19,14 @@ start with sts_; each run's result adds to these counters:
   sts_episodes_reached_act_total{character, act} runs that got to at least act 2, 3...
   sts_deaths_total{encounter, room_type}         defeats, by the fight they happened in
 
+How it plays (PlayTracker), also per run:
+
+  sts_turns_ended_total{character}               turns it ended, and of those
+  sts_turns_ended_early_total{character}         the ones ended with energy left and a card it could play
+  sts_potions_used_total{character, room_type}   potions drunk or thrown, by the room they were used in
+  sts_potions_held_at_death_sum{character}       potions still in hand when it died, summed over defeats
+  sts_rest_choices_total{character, option}      campfire choices: HEAL, SMITH (upgrade)...
+
 Each card reward is also reported as a choice (the card picked, or Skip, from
 those offered), ranked per character by the coordinator: sts_card_reward_score,
 _offered and _picked{context=character, item=card}.
@@ -91,6 +99,41 @@ class ProgressTracker:
         return sum(self.last_floor.values())
 
 
+class PlayTracker:
+    """Counts habits worth watching, from each command it sent and the payload it answered."""
+
+    def __init__(self):
+        self.turns = 0
+        self.early = 0  # turns ended with energy left and a playable card
+        self.potions = {}  # room type -> potions used there
+        self.rest = {}  # campfire option -> times chosen
+        self.potions_held = 0  # in the last payload that listed them
+
+    def see(self, state, command):
+        """state: the payload command answered; call once the game accepts it."""
+        player = state.get("player") or {}
+        if "potions" in player:
+            self.potions_held = len(player.get("potions") or [])
+        action = (command or {}).get("action")
+        if action == "end_turn":
+            self.turns += 1
+            playable = any(c.get("can_play") for c in state.get("hand") or [])
+            if playable and (state.get("energy") or 0) > 0:
+                self.early += 1
+        elif action == "use_potion":
+            room = (state.get("context") or {}).get("room_type") or "unknown"
+            self.potions[room] = self.potions.get(room, 0) + 1
+        elif action == "choose_option" and state.get("decision") == "rest_site":
+            index = (command.get("args") or {}).get("option_index")
+            option = next((o.get("option_id") for o in state.get("options") or [] if o.get("index") == index), None)
+            if option:
+                self.rest[option] = self.rest.get(option, 0) + 1
+
+    def result(self):
+        return {"turns": self.turns, "turns_ended_early": self.early, "potions_used": dict(self.potions),
+                "rest_choices": dict(self.rest), "potions_held": self.potions_held}
+
+
 def card_reward_choice(state, command):
     """(chosen, options) if command answers a card reward in state, else None.
 
@@ -138,6 +181,14 @@ def report_episode(stats, result):
     stats.add("sts_episode_steps_sum", who, result.get("steps") or 0)
     for act in range(2, (result.get("act") or 1) + 1):
         stats.add("sts_episodes_reached_act_total", {"character": character, "act": str(act)})
+    play = result.get("play") or {}
+    stats.add("sts_turns_ended_total", who, play.get("turns", 0))
+    stats.add("sts_turns_ended_early_total", who, play.get("turns_ended_early", 0))
+    for room, used in (play.get("potions_used") or {}).items():
+        stats.add("sts_potions_used_total", {"character": character, "room_type": room}, used)
+    for option, chosen in (play.get("rest_choices") or {}).items():
+        stats.add("sts_rest_choices_total", {"character": character, "option": option}, chosen)
     if outcome == "defeat":
+        stats.add("sts_potions_held_at_death_sum", who, play.get("potions_held", 0))
         stats.add("sts_deaths_total", {"encounter": result.get("killed_by") or "outside a fight",
                                        "room_type": result.get("room_type") or "unknown"})

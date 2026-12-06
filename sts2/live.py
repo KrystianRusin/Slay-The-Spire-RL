@@ -108,6 +108,7 @@ class LiveGame:
         self.act_start = {}     # act -> the total floor count when it began
         self.translate = {}     # what the last payload's host-style indices mean to the mod
         self.picked = None      # character clicked on the character select screen
+        self.opened = set()     # (floor, reward index) of card rewards already opened on a rewards screen
         self._last_wait = None  # the last reason printed for being idle
         self._noticed = set()   # one-off notices already printed
 
@@ -196,10 +197,20 @@ class LiveGame:
             items = (s.get("rewards") or {}).get("items") or []
             potions_full = len((s.get("player") or {}).get("potions") or []) >= \
                 (s.get("player") or {}).get("max_potion_slots", 3)
+            floor = (s.get("run") or {}).get("floor")
             for item in items:
                 if item.get("type") == "potion" and potions_full:
                     continue
+                # A card reward the policy skipped stays on the rewards screen
+                # in the real game (the headless host moves on). Opening it
+                # again would show the policy the same cards, which it skips
+                # again, forever: each card reward is opened once.
+                card = item.get("type") in ("card", "special_card")
+                if card and (floor, item.get("index")) in self.opened:
+                    continue
                 if item.get("type") in ("gold", "potion", "relic", "card", "special_card", "card_removal"):
+                    if card:
+                        self.opened.add((floor, item.get("index")))
                     self.log(f"  [rewards] claim {item.get('type')}")
                     self.post({"action": "claim_reward", "index": item["index"]})
                     return True

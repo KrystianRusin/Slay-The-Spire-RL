@@ -55,8 +55,9 @@ use or discard a potion, choose option *k*, end turn, skip or confirm. The
 mask comes from the game state, and the game refuses only about 1 action in
 3,000.
 
-The reward pays for progress (floors, acts, fights won, enemy HP removed, a
-win) and subtracts for HP lost, dying, and a small cost per action.
+The reward pays for progress (floors, acts, fights won, enemy HP removed,
+enemies killed, a win). HP counts the same both ways, lost or healed. Dying
+and each action cost a little.
 
 ## Running it
 

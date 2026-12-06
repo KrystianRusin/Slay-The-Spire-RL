@@ -28,15 +28,28 @@ class TrainingConfig:
     # raw rewards (sts2/env.py) are already about unit size per floor.
     reward_scale: float = 0.2
     # Used by the learner's update.
-    learning_rate: float = 2.5e-4
+    # Approx KL kept climbing while the policy stopped improving (each update
+    # moved it further for no gain): to ~0.035 at 2.5e-4 with the small
+    # network, and to ~0.09 at 1e-4 with this one. Bigger networks move more
+    # per step at the same rate.
+    learning_rate: float = 3e-5
     ent_coef: float = 0.01
     clip_range: float = 0.2
     n_epochs: int = 4
     batch_size: int = 512
-    # Hidden layer sizes after the feature extractor (sts2/features.py). The
-    # weights only fit a network with the same layers.
-    policy_layers: tuple = (256, 256)
-    value_layers: tuple = (256, 256)
+    # The network's size (~28M parameters). The weights only fit a network
+    # built with the same values. The game has hundreds of cards, relics and
+    # monsters, and what matters is how they combine, so most of the size is
+    # in understanding them:
+    #   embed_dim        numbers that describe each name (a card, a relic...)
+    #   row_width_scale  times each group's row width in sts2/env.py: how much
+    #                    the network keeps about each card in hand, enemy, option
+    #   policy/value_layers  hidden layers after that, which make the decision
+    #                    and estimate the value (each has its own)
+    embed_dim: int = 64
+    row_width_scale: int = 4
+    policy_layers: tuple = (1024, 1024, 512)
+    value_layers: tuple = (1024, 1024, 512)
 
 
 def make_model(config, env=None, device="cpu"):
@@ -57,6 +70,10 @@ def make_model(config, env=None, device="cpu"):
         batch_size=config.batch_size,
         policy_kwargs={"net_arch": {"pi": list(config.policy_layers),
                                     "vf": list(config.value_layers)},
-                       "features_extractor_class": Sts2Extractor},
+                       "features_extractor_class": Sts2Extractor,
+                       "features_extractor_kwargs": {"embed_dim": config.embed_dim,
+                                                     "width_scale": config.row_width_scale},
+                       # One extractor for both heads: the value and the policy look at the same game.
+                       "share_features_extractor": True},
         device=device,
     )

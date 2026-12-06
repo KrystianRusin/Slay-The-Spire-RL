@@ -61,10 +61,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends libicu72 procps
 COPY --from=mcr.microsoft.com/dotnet/runtime:9.0-bookworm-slim /usr/share/dotnet /usr/share/dotnet
 RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet
 
-# CPU-only torch: the actor only runs inference, and the CUDA build is ~5 GB.
-# Installed first so the requirements below see it as already satisfied.
+# Which torch build: cpu for the actors (they only run inference, one decision
+# at a time, and the CUDA build is ~5 GB), cu128 for the learner's image, which
+# trains on the GPU (compose.yaml passes it). Installed first so the
+# requirements below see torch as already satisfied.
+ARG TORCH_INDEX=cpu
 COPY requirements.txt /opt/sts/app/requirements.txt
-RUN pip install --no-cache-dir torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu \
+RUN pip install --no-cache-dir torch==2.11.0 --index-url https://download.pytorch.org/whl/${TORCH_INDEX} \
     && pip install --no-cache-dir -r /opt/sts/app/requirements.txt
 
 COPY . /opt/sts/app/

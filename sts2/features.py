@@ -6,7 +6,8 @@ vector per name. One table per vocabulary, shared everywhere that vocabulary
 appears, so "Bash" means the same thing in the hand, the deck and a shop.
 
 Each row (one card, one enemy, one option) is then its embeddings plus its
-numeric features, through a small layer to a fixed width. Slot-ordered groups
+numeric features, through two layers to a fixed width: the group's width
+(sts2/env.py) times width_scale. Slot-ordered groups
 keep their rows in place, concatenated, because actions point at slots: the
 logit for "play hand card 3" has to be able to see card 3. Pooled groups (the
 deck, relics, powers) are sets, so they're summarised by the mean and max of
@@ -19,20 +20,18 @@ from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 from sts2.env import GROUPS
 from sts2.vocab import VOCABS
 
-EMBED_DIM = 16
-
-
 class Sts2Extractor(BaseFeaturesExtractor):
-    def __init__(self, observation_space, embed_dim=EMBED_DIM):
+    def __init__(self, observation_space, embed_dim=16, width_scale=1):
+        """embed_dim: numbers per name (card, relic, monster...); width_scale: multiplies every group's row width."""
         labels = sorted({label for group in GROUPS.values() for label in group.ids})
-        features = 0
-        for group in GROUPS.values():
-            features += group.width * (2 if group.pooled else group.rows)
+        widths = {name: group.width * width_scale for name, group in GROUPS.items()}
+        features = sum(widths[name] * (2 if group.pooled else group.rows) for name, group in GROUPS.items())
         super().__init__(observation_space, features_dim=features)
 
         self.embeddings = nn.ModuleDict({label: nn.Embedding(VOCABS[label].size, embed_dim) for label in labels})
         self.rows = nn.ModuleDict({
-            name: nn.Sequential(nn.Linear(len(group.ids) * embed_dim + group.n_num, group.width), nn.ReLU())
+            name: nn.Sequential(nn.Linear(len(group.ids) * embed_dim + group.n_num, widths[name]), nn.ReLU(),
+                                nn.Linear(widths[name], widths[name]), nn.ReLU())
             for name, group in GROUPS.items()
         })
 

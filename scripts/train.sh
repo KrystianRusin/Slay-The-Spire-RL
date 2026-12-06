@@ -41,7 +41,7 @@ build_frozen() {
   mkdir -p run/train
   cp compose.yaml "$FROZEN_COMPOSE"
   rm -rf run/train/monitoring && cp -r monitoring run/train/monitoring
-  "${COMPOSE[@]}" build learner coordinator
+  "${COMPOSE[@]}" build coordinator actor learner
 }
 
 # The folders the containers mount. Made here, as you, before anything starts:
@@ -51,7 +51,7 @@ mkdir -p run/train/sts2-actors run/train/sts2-learner
 
 case "${1:-}" in
   start)
-    if ! docker image inspect sts2-game:train >/dev/null 2>&1 || [[ ! -f "$FROZEN_COMPOSE" ]]; then
+    if ! docker image inspect sts2-game:train sts2-learner:train >/dev/null 2>&1 || [[ ! -f "$FROZEN_COMPOSE" ]]; then
       build_frozen
     fi
     "${COMPOSE[@]}" up -d learner actor

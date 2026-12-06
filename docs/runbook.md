@@ -18,6 +18,25 @@ mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner   # else
 docker compose run --rm --build sts2-build
 ```
 
+### The GPU, for the learner
+
+The learner trains on an NVIDIA GPU (actors stay on the CPU). Docker needs the
+NVIDIA container toolkit to hand it to the container (Fedora shown):
+
+```bash
+curl -s -L https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+  | sudo tee /etc/yum.repos.d/nvidia-container-toolkit.repo
+sudo dnf install -y nvidia-container-toolkit
+sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml   # again after a driver update
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --device nvidia.com/gpu=all ubuntu nvidia-smi   # should print your GPU
+```
+
+The learner's startup line says which device it got: `... at v0 on GPU (NVIDIA
+GeForce RTX 3070)`. Without a GPU, remove the `devices:` lines from the learner
+in compose.yaml; with `LEARNER_DEVICE=auto` (the default) it then trains on the CPU.
+
 ## 1. Automated tests
 
 ```bash

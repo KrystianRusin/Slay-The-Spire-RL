@@ -78,6 +78,15 @@ def test_weights_survive_the_round_trip_and_the_digest_tracks_them():
     assert state_dict_digest(decoded) != state_dict_digest(state_dict)
 
 
+def test_auto_picks_the_gpu_only_when_torch_sees_one(monkeypatch):
+    monkeypatch.setattr(th.cuda, "is_available", lambda: False)
+    assert run_learner.pick_device("auto") == "cpu"
+    assert run_learner.pick_device(None) == "cpu"
+    monkeypatch.setattr(th.cuda, "is_available", lambda: True)
+    assert run_learner.pick_device("auto") == "cuda"
+    assert run_learner.pick_device("cpu") == "cpu"  # asked for by name: kept
+
+
 def test_a_config_survives_the_round_trip_exactly():
     config = TrainingConfig(n_steps=512, gamma=0.9, ent_coef=0.01, policy_layers=(128, 32),
                             reward_scale=0.05)

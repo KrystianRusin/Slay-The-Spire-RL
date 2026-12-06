@@ -217,6 +217,11 @@ def boss_win_rate(act, by=None):
     return f"({beaten} or {reached} * 0) / {reached}"
 
 
+def ratio(numerator, denominator, by="character"):
+    """One counter's rate over another's, by character: e.g. turns ended early / turns ended."""
+    return f"sum by ({by}) (rate({numerator}[{W}])) / sum by ({by}) (rate({denominator}[{W}]))"
+
+
 def climbed_quantile(q):
     return f"histogram_quantile({q}, sum by (le) (rate({CLIMBED_BUCKET}[{W}])))"
 
@@ -283,6 +288,22 @@ def build():
     layout.add(heatmap("Where runs end", "Runs ending at each number of floors climbed, over time. Bands are "
                        "where runs stop: one at ~17 is the act 1 boss; a band moving up is progress.",
                        f"sum by (le) (increase({CLIMBED_BUCKET}[$__rate_interval]))"), 12, 9)
+
+    layout.section("How it plays")
+    layout.add(timeseries("Turns ended early", "Share of turns it ended with energy left and a card it could "
+                          "have played. Some are right (saving a card for later), most are waste.",
+                          [(ratio("sts_turns_ended_early_total", "sts_turns_ended_total"), "{{character}}")],
+                          unit="percentunit", min_zero=True), 8, 8)
+    layout.add(timeseries("Potions: used per run, and held when it died", "Potions it used per run, and how many "
+                          "it still had when it died: dying with potions is waste.",
+                          [(per_run("sts_potions_used_total", by=None), "used per run"),
+                           (f"sum(rate(sts_potions_held_at_death_sum[{W}])) / "
+                            f"sum(rate(sts_episodes_total{{outcome=\"defeat\"}}[{W}]))", "held at death")],
+                          min_zero=True), 8, 8)
+    layout.add(timeseries("Campfires: share spent upgrading", "Of its campfire choices, the share that were "
+                          "SMITH (upgrade a card) rather than HEAL, by character.",
+                          [(ratio('sts_rest_choices_total{option="SMITH"}', "sts_rest_choices_total"),
+                            "{{character}}")], unit="percentunit", min_zero=True), 8, 8)
 
     layout.section("What it does (over the selected time range)")
     layout.add(bars("Mean floors climbed by character", "Which character it plays best and worst.",

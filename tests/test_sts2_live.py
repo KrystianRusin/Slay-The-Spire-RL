@@ -151,3 +151,23 @@ def test_pending_timeline_unlocks_are_mentioned_once_and_the_run_still_starts():
     assert menu_clicks(main, game=game) == ["singleplayer"]
     assert menu_clicks(main, game=game) == ["singleplayer"]
     assert sum("Timeline" in line for line in said) == 1
+
+
+def rewards_screen(*items, floor=3):
+    return {"state_type": "rewards", "run": {"floor": floor}, "player": {"potions": [], "max_potion_slots": 3},
+            "rewards": {"items": [{"index": i, "type": t} for i, t in enumerate(items)]}}
+
+
+def test_a_skipped_card_reward_is_not_opened_again():
+    game = LiveGame(log=lambda message: None)
+    posted = []
+    game.post = lambda body: posted.append(body) or {"status": "ok"}
+
+    game.handle_automatically(rewards_screen("card"), "Ironclad")
+    # The policy skipped the cards: back on the same rewards screen, the card is still listed.
+    game.handle_automatically(rewards_screen("card"), "Ironclad")
+    # The next floor's card reward is opened as usual.
+    game.handle_automatically(rewards_screen("card", floor=4), "Ironclad")
+
+    assert posted == [{"action": "claim_reward", "index": 0}, {"action": "proceed"},
+                      {"action": "claim_reward", "index": 0}]

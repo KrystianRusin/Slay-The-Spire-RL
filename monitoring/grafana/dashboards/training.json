@@ -1141,11 +1141,242 @@
     {
       "id": 14,
       "type": "row",
-      "title": "What it does (over the selected time range)",
+      "title": "How it plays",
       "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 45,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Turns ended early",
+      "description": "Share of turns it ended with energy left and a card it could have played. Some are right (saving a card for later), most are waste.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (character) (rate(sts_turns_ended_early_total[$smoothing])) / sum by (character) (rate(sts_turns_ended_total[$smoothing]))",
+          "legendFormat": "{{character}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisSoftMax": 0.1
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 15,
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Potions: used per run, and held when it died",
+      "description": "Potions it used per run, and how many it still had when it died: dying with potions is waste.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum (rate(sts_potions_used_total[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "legendFormat": "used per run"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(sts_potions_held_at_death_sum[$smoothing])) / sum(rate(sts_episodes_total{outcome=\"defeat\"}[$smoothing]))",
+          "legendFormat": "held at death"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 16,
+      "gridPos": {
+        "x": 8,
+        "y": 46,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Campfires: share spent upgrading",
+      "description": "Of its campfire choices, the share that were SMITH (upgrade a card) rather than HEAL, by character.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (character) (rate(sts_rest_choices_total{option=\"SMITH\"}[$smoothing])) / sum by (character) (rate(sts_rest_choices_total[$smoothing]))",
+          "legendFormat": "{{character}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": true,
+            "axisSoftMax": 0.1
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "all"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "white"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 17,
+      "gridPos": {
+        "x": 16,
+        "y": 46,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "What it does (over the selected time range)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 54,
         "w": 24,
         "h": 1
       },
@@ -1210,10 +1441,10 @@
           }
         }
       ],
-      "id": 15,
+      "id": 19,
       "gridPos": {
         "x": 0,
-        "y": 46,
+        "y": 55,
         "w": 8,
         "h": 8
       }
@@ -1277,10 +1508,10 @@
           }
         }
       ],
-      "id": 16,
+      "id": 20,
       "gridPos": {
         "x": 8,
-        "y": 46,
+        "y": 55,
         "w": 10,
         "h": 8
       }
@@ -1344,10 +1575,10 @@
           }
         }
       ],
-      "id": 17,
+      "id": 21,
       "gridPos": {
         "x": 18,
-        "y": 46,
+        "y": 55,
         "w": 6,
         "h": 8
       }
@@ -1413,22 +1644,22 @@
           "mode": "multi"
         }
       },
-      "id": 18,
+      "id": 22,
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 63,
         "w": 24,
         "h": 7
       }
     },
     {
-      "id": 19,
+      "id": 23,
       "type": "row",
       "title": "What it likes: card rewards ($character)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 70,
         "w": 24,
         "h": 1
       },
@@ -1493,10 +1724,10 @@
           }
         }
       ],
-      "id": 20,
+      "id": 24,
       "gridPos": {
         "x": 0,
-        "y": 62,
+        "y": 71,
         "w": 8,
         "h": 12
       }
@@ -1626,22 +1857,22 @@
           }
         ]
       },
-      "id": 21,
+      "id": 25,
       "gridPos": {
         "x": 8,
-        "y": 62,
+        "y": 71,
         "w": 16,
         "h": 12
       }
     },
     {
-      "id": 22,
+      "id": 26,
       "type": "row",
       "title": "Learner",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 74,
+        "y": 83,
         "w": 24,
         "h": 1
       },
@@ -1732,10 +1963,10 @@
           "mode": "multi"
         }
       },
-      "id": 23,
+      "id": 27,
       "gridPos": {
         "x": 0,
-        "y": 75,
+        "y": 84,
         "w": 8,
         "h": 8
       }
@@ -1800,10 +2031,10 @@
           "mode": "multi"
         }
       },
-      "id": 24,
+      "id": 28,
       "gridPos": {
         "x": 8,
-        "y": 75,
+        "y": 84,
         "w": 8,
         "h": 8
       }
@@ -1869,10 +2100,10 @@
           "mode": "multi"
         }
       },
-      "id": 25,
+      "id": 29,
       "gridPos": {
         "x": 16,
-        "y": 75,
+        "y": 84,
         "w": 8,
         "h": 8
       }
@@ -1937,10 +2168,10 @@
           "mode": "multi"
         }
       },
-      "id": 26,
+      "id": 30,
       "gridPos": {
         "x": 0,
-        "y": 83,
+        "y": 92,
         "w": 8,
         "h": 8
       }
@@ -2006,10 +2237,10 @@
           "mode": "multi"
         }
       },
-      "id": 27,
+      "id": 31,
       "gridPos": {
         "x": 8,
-        "y": 83,
+        "y": 92,
         "w": 8,
         "h": 8
       }
@@ -2084,22 +2315,22 @@
           "mode": "multi"
         }
       },
-      "id": 28,
+      "id": 32,
       "gridPos": {
         "x": 16,
-        "y": 83,
+        "y": 92,
         "w": 8,
         "h": 8
       }
     },
     {
-      "id": 29,
+      "id": 33,
       "type": "row",
       "title": "Pipeline",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 91,
+        "y": 100,
         "w": 24,
         "h": 1
       },
@@ -2143,10 +2374,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 30,
+      "id": 34,
       "gridPos": {
         "x": 0,
-        "y": 92,
+        "y": 101,
         "w": 4,
         "h": 4
       }
@@ -2206,10 +2437,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 31,
+      "id": 35,
       "gridPos": {
         "x": 4,
-        "y": 92,
+        "y": 101,
         "w": 5,
         "h": 4
       }
@@ -2261,10 +2492,10 @@
         "graphMode": "none",
         "textMode": "value_and_name"
       },
-      "id": 32,
+      "id": 36,
       "gridPos": {
         "x": 9,
-        "y": 92,
+        "y": 101,
         "w": 5,
         "h": 4
       }
@@ -2307,10 +2538,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 33,
+      "id": 37,
       "gridPos": {
         "x": 14,
-        "y": 92,
+        "y": 101,
         "w": 5,
         "h": 4
       }
@@ -2353,10 +2584,10 @@
         "graphMode": "none",
         "textMode": "value"
       },
-      "id": 34,
+      "id": 38,
       "gridPos": {
         "x": 19,
-        "y": 92,
+        "y": 101,
         "w": 5,
         "h": 4
       }
@@ -2421,10 +2652,10 @@
           "mode": "multi"
         }
       },
-      "id": 35,
+      "id": 39,
       "gridPos": {
         "x": 0,
-        "y": 96,
+        "y": 105,
         "w": 12,
         "h": 8
       }
@@ -2490,10 +2721,10 @@
           "mode": "multi"
         }
       },
-      "id": 36,
+      "id": 40,
       "gridPos": {
         "x": 12,
-        "y": 96,
+        "y": 105,
         "w": 12,
         "h": 8
       }
@@ -2559,10 +2790,10 @@
           "mode": "multi"
         }
       },
-      "id": 37,
+      "id": 41,
       "gridPos": {
         "x": 0,
-        "y": 104,
+        "y": 113,
         "w": 12,
         "h": 8
       }
@@ -2628,10 +2859,10 @@
           "mode": "multi"
         }
       },
-      "id": 38,
+      "id": 42,
       "gridPos": {
         "x": 12,
-        "y": 104,
+        "y": 113,
         "w": 12,
         "h": 8
       }

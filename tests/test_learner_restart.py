@@ -15,7 +15,7 @@ from tests.rollouts import fill, make_buffer  # noqa: E402
 from tests.stack import (HEARTBEAT_SECONDS, eventually, stack, wait_for_version,  # noqa: E402,F401
                          wait_until_published)
 
-CONFIG = TrainingConfig(n_steps=16, policy_layers=(32,), value_layers=(16,))
+CONFIG = TrainingConfig(n_steps=16, embed_dim=8, row_width_scale=1, policy_layers=(32,), value_layers=(16,))
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +80,9 @@ def test_a_learner_that_dies_after_its_checkpoint_doesnt_train_the_round_twice(s
     client.get_weights()
     client.put(rollout)
     wait_for_version(first, 1)
+    # Stopped only once it has asked for v1's round, so the second ask below is the restarted learner's.
+    eventually(lambda: stack.coordinator.logged("waiting for the round for v1") >= 1,
+               "the first learner never asked for v1's round")
     stack.stop_learner(first)
 
     second = stack.start_learner(CONFIG, checkpoint_dir=str(tmp_path))
@@ -119,7 +122,7 @@ def test_a_learner_back_with_a_different_network_stops_the_actor(stack):
     client = stack.client("actor-a")
     client.get_weights()
     stack.stop_learner(first)
-    second = stack.start_learner(TrainingConfig(n_steps=16, policy_layers=(64,), value_layers=(16,)))
+    second = stack.start_learner(TrainingConfig(n_steps=16, embed_dim=8, row_width_scale=1, policy_layers=(64,), value_layers=(16,)))
     wait_until_published(second)
 
     with pytest.raises(LearnerRestartedWithNewConfig, match="policy_layers"):

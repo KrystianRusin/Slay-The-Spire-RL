@@ -37,8 +37,8 @@ import (
 	"sts/coordinator/internal/weights"
 )
 
-// Rollouts are ~25 MB, over gRPC's 4 MB default. Same limit as rpc/codec.py.
-const maxMessageBytes = 64 * 1024 * 1024
+// Rollouts are ~25 MB and weights ~110 MB, over gRPC's 4 MB default. Same limit as rpc/codec.py.
+const maxMessageBytes = 512 * 1024 * 1024
 
 // envOr returns the environment variable name, or fallback if it is unset or empty.
 func envOr(name, fallback string) string {

@@ -9,7 +9,7 @@ import copy
 import numpy as np
 import pytest
 
-from sts2.env import (ACT_CLEARED, CONFIRM, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE,
+from sts2.env import (ACT_CLEARED, BOSS_ARRIVAL_HP, BOSS_DAMAGE_WEIGHT, CONFIRM, HP_WEIGHT, KILL_BONUS, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE,
                       RUN_WON, SKIP, TARGETS, Sts2Env)
 from sts2.vocab import VOCABS
 from tests.conftest import load_sts2, sts2_fixture_names
@@ -122,7 +122,7 @@ def test_a_refused_action_is_not_offered_again_until_the_next_payload():
     assert OPTION_BASE in env.commands()
 
 
-def test_climbing_a_floor_pays_and_losing_hp_costs():
+def test_climbing_a_floor_pays_and_hp_counts_the_same_both_ways():
     env = Sts2Env()
     before = load_sts2("map_select")
     after = copy.deepcopy(before)
@@ -131,7 +131,9 @@ def test_climbing_a_floor_pays_and_losing_hp_costs():
 
     hurt = copy.deepcopy(before)
     hurt["player"]["hp"] -= 10
-    assert env.calculate_reward(before, hurt) == pytest.approx(-3.0 * 10 / hurt["player"]["max_hp"] - 0.005)
+    assert env.calculate_reward(before, hurt) == pytest.approx(-HP_WEIGHT * 10 / hurt["player"]["max_hp"] - 0.005)
+    # Healing the same 10 back pays what losing it cost: taking damage isn't a standing penalty.
+    assert env.calculate_reward(hurt, before) == pytest.approx(HP_WEIGHT * 10 / hurt["player"]["max_hp"] - 0.005)
 
 
 def test_damaging_enemies_pays_their_share_of_hp():
@@ -144,14 +146,24 @@ def test_damaging_enemies_pays_their_share_of_hp():
     assert env.calculate_reward(before, after) == pytest.approx(10 / total - 0.005)
 
 
+def won_fight(combat):
+    """The card reward after combat: the fight was won from that payload."""
+    reward = copy.deepcopy(load_sts2("card_reward"))
+    reward["player"] = combat["player"]
+    reward["context"] = combat["context"]
+    return reward
+
+
+def finishing(combat):
+    """What winning from combat pays besides the win bonus: the HP left on every enemy, and every kill."""
+    total = sum(e["max_hp"] for e in combat["enemies"])
+    return sum(e["hp"] for e in combat["enemies"]) / total + KILL_BONUS
+
+
 def test_winning_a_fight_and_the_run_pay_and_dying_costs():
     env = Sts2Env()
     combat = load_sts2("combat_play")
-    reward = load_sts2("card_reward")
-    reward = copy.deepcopy(reward)
-    reward["player"] = combat["player"]
-    reward["context"] = combat["context"]
-    assert env.calculate_reward(combat, reward) == pytest.approx(1.0 - 0.005)
+    assert env.calculate_reward(combat, won_fight(combat)) == pytest.approx(1.0 + finishing(combat) - 0.005)
 
     over = copy.deepcopy(load_sts2("game_over"))
     over["player"] = combat["player"]
@@ -168,10 +180,53 @@ def test_beating_an_elite_pays_more_than_a_normal_fight():
     env = Sts2Env()
     combat = copy.deepcopy(load_sts2("combat_play"))
     combat["context"]["room_type"] = "Elite"
-    reward = copy.deepcopy(load_sts2("card_reward"))
-    reward["player"] = combat["player"]
-    reward["context"] = combat["context"]
-    assert env.calculate_reward(combat, reward) == pytest.approx(ELITE_WON - 0.005)
+    assert env.calculate_reward(combat, won_fight(combat)) == pytest.approx(ELITE_WON + finishing(combat) - 0.005)
+
+
+def test_a_choice_made_mid_fight_is_not_a_win():
+    # Discarding or exhausting a card asks for a card_select inside the fight:
+    # it used to pay the win bonus, so playing discard cards paid for itself.
+    env = Sts2Env()
+    combat = load_sts2("combat_play")
+    choose = copy.deepcopy(load_sts2("card_select"))
+    choose["player"], choose["context"] = combat["player"], combat["context"]
+    assert env.calculate_reward(combat, choose) == pytest.approx(-0.005)
+
+
+def two_enemies(hp=(20, 20)):
+    combat = copy.deepcopy(load_sts2("combat_play"))
+    first = combat["enemies"][0]
+    combat["enemies"] = [dict(first, index=i, hp=h, max_hp=20) for i, h in enumerate(hp)]
+    return combat
+
+
+def test_finishing_an_enemy_pays_more_than_the_same_damage_spread_out():
+    env = Sts2Env()
+    before = two_enemies(hp=(5, 20))
+    killed = two_enemies(hp=(0, 20))  # 5 damage that kills the first
+    chipped = two_enemies(hp=(5, 15))  # 5 damage into the healthy one
+    kill, chip = env.calculate_reward(before, killed), env.calculate_reward(before, chipped)
+    assert chip == pytest.approx(5 / 40 - 0.005)
+    assert kill == pytest.approx(5 / 40 + KILL_BONUS * 20 / 40 - 0.005)
+
+
+def test_a_dead_enemy_dropped_from_the_list_still_counts_as_killed():
+    env = Sts2Env()
+    before = two_enemies(hp=(5, 20))
+    gone = two_enemies(hp=(20,))
+    gone["enemies"][0]["index"] = 1
+    assert env.calculate_reward(before, gone) == pytest.approx(5 / 40 + KILL_BONUS * 20 / 40 - 0.005)
+
+
+def test_a_summon_joins_the_fights_total_so_killing_it_pays_little():
+    env = Sts2Env()
+    before = two_enemies(hp=(20, 20))
+    summoned = copy.deepcopy(before)
+    summoned["enemies"].append(dict(before["enemies"][0], index=2, hp=4, max_hp=4))
+    env.calculate_reward(before, summoned)
+    killed = copy.deepcopy(summoned)
+    killed["enemies"][2]["hp"] = 0
+    assert env.calculate_reward(summoned, killed) == pytest.approx(4 / 44 + KILL_BONUS * 4 / 44 - 0.005)
 
 
 def test_clearing_an_act_pays_about_as_much_as_its_floors():
@@ -182,3 +237,28 @@ def test_clearing_an_act_pays_about_as_much_as_its_floors():
     after["context"]["floor"] = 1
     assert env.calculate_reward(before, after) == pytest.approx(ACT_CLEARED - 0.005)
     assert ACT_CLEARED >= 15  # an act is ~16 floors: beating its boss must matter as much
+
+
+def test_damaging_a_boss_pays_more_per_share_of_hp():
+    env = Sts2Env()
+    before = copy.deepcopy(load_sts2("combat_play"))
+    before["context"]["room_type"] = "Boss"
+    after = copy.deepcopy(before)
+    after["enemies"][0]["hp"] -= 10
+    total = sum(e["max_hp"] for e in before["enemies"])
+    assert env.calculate_reward(before, after) == pytest.approx(BOSS_DAMAGE_WEIGHT * 10 / total - 0.005)
+
+
+def test_walking_into_a_boss_fight_pays_for_the_hp_left():
+    env = Sts2Env()
+    before = copy.deepcopy(load_sts2("map_select"))
+    before["context"]["room_type"] = "Map"
+    boss = copy.deepcopy(load_sts2("combat_play"))
+    boss["context"] = dict(before["context"], room_type="Boss")
+    boss["player"] = dict(before["player"], hp=before["player"]["max_hp"] // 2)
+    share = boss["player"]["hp"] / boss["player"]["max_hp"]
+    hp_lost = (before["player"]["hp"] - boss["player"]["hp"]) / boss["player"]["max_hp"]
+    assert env.calculate_reward(before, boss) == pytest.approx(BOSS_ARRIVAL_HP * share - HP_WEIGHT * hp_lost - 0.005)
+
+    # Only on the way in: the turns of the fight itself don't pay it again.
+    assert env.calculate_reward(boss, copy.deepcopy(boss)) == pytest.approx(-0.005)

@@ -2,7 +2,8 @@
 the counters each run's result adds to (sts2/metrics.py)."""
 import copy
 
-from sts2.metrics import CARD_REWARD, SKIP, FightTracker, ProgressTracker, card_reward_choice, report_episode
+from sts2.metrics import (CARD_REWARD, SKIP, FightTracker, PlayTracker, ProgressTracker, card_reward_choice,
+                          report_episode)
 from tests.conftest import load_sts2
 from tests.test_sts2_actor import ScriptedHost, actor, chosen, game_over  # noqa: F401 - fixtures
 from environment.run_env import play_run
@@ -201,3 +202,45 @@ def test_floors_climbed_fill_a_cumulative_histogram():
     assert stats.get("sts_episode_floors_climbed_bucket", le="3") == 1
     assert stats.get("sts_episode_floors_climbed_bucket", le="60") == 1
     assert stats.get("sts_episode_floors_climbed_bucket", le="+Inf") == 1
+
+
+# Play habits.
+
+def turn(energy, playable, potions=()):
+    return {"decision": "combat_play", "energy": energy, "context": {"room_type": "Boss"},
+            "player": {"potions": list(potions)}, "hand": [{"can_play": playable}]}
+
+
+def test_ending_a_turn_with_energy_and_a_playable_card_counts_as_early():
+    play = PlayTracker()
+    end = {"action": "end_turn"}
+    play.see(turn(2, True), end)  # left a card it could play
+    play.see(turn(0, True), end)  # out of energy: nothing wasted
+    play.see(turn(2, False), end)  # nothing it could play
+    assert (play.turns, play.early) == (3, 1)
+
+
+def test_potions_used_and_still_held_are_counted():
+    play = PlayTracker()
+    play.see(turn(3, True, potions=["Fire Potion", "Block Potion"]), {"action": "use_potion", "args": {}})
+    play.see(turn(3, True, potions=["Block Potion"]), {"action": "end_turn"})
+    assert play.result()["potions_used"] == {"Boss": 1}
+    assert play.result()["potions_held"] == 1
+
+
+def test_campfire_choices_are_named_by_option():
+    play = PlayTracker()
+    rest = {"decision": "rest_site", "options": [{"index": 0, "option_id": "HEAL"}, {"index": 1, "option_id": "SMITH"}]}
+    play.see(rest, {"action": "choose_option", "args": {"option_index": 1}})
+    assert play.result()["rest_choices"] == {"SMITH": 1}
+
+
+def test_play_habits_are_reported_with_the_run():
+    stats = RecordingStats()
+    report_episode(stats, {"character": "Silent", "outcome": "defeat", "act": 1, "floor": 9, "steps": 300,
+                           "reward": 5.0, "play": {"turns": 20, "turns_ended_early": 4, "potions_used": {"Elite": 2},
+                                                   "rest_choices": {"HEAL": 1}, "potions_held": 2}})
+    assert stats.get("sts_turns_ended_early_total", character="Silent") == 4
+    assert stats.get("sts_potions_used_total", character="Silent", room_type="Elite") == 2
+    assert stats.get("sts_rest_choices_total", character="Silent", option="HEAL") == 1
+    assert stats.get("sts_potions_held_at_death_sum", character="Silent") == 2

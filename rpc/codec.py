@@ -15,7 +15,8 @@ from model.policy import TrainingConfig
 from rpc import learner_pb2 as pb
 
 # A rollout is ~25 MB (mostly observations), over gRPC's 4 MB default.
-MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+# Weights are the biggest message: 4 bytes per parameter (~110 MB at ~28M).
+MAX_MESSAGE_BYTES = 512 * 1024 * 1024
 GRPC_OPTIONS = [
     ("grpc.max_send_message_length", MAX_MESSAGE_BYTES),
     ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES),
@@ -90,7 +91,8 @@ def rollout_from_proto(message):
 
 def encode_state_dict(state_dict):
     buffer = io.BytesIO()
-    torch.save(state_dict, buffer)
+    # On the CPU, whatever device the learner trains on: actors run on the CPU.
+    torch.save({key: value.detach().cpu() for key, value in state_dict.items()}, buffer)
     return buffer.getvalue()
 
 

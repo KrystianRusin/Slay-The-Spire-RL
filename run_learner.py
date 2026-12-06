@@ -11,7 +11,8 @@ from the newest one there. Each holds the training run's ID, which names these
 weights together with their version: a fresh start makes a new one.
 
 Env: COORDINATOR_ADDR (host:port), LEARNER_N_STEPS [from TrainingConfig],
-LEARNER_CHECKPOINT_DIR [unset: no checkpoints].
+LEARNER_CHECKPOINT_DIR [unset: no checkpoints], LEARNER_DEVICE [auto: cuda if
+torch sees a GPU, else cpu; or cpu, cuda].
 """
 import dataclasses
 import os
@@ -20,6 +21,7 @@ import time
 import uuid
 
 import numpy as np
+import torch
 
 from model import checkpoint
 from model.custom_rollout_buffer import CustomRolloutBuffer
@@ -80,8 +82,20 @@ def merge_rollouts(rollouts, model):
     return buffer
 
 
+def pick_device(wanted):
+    """LEARNER_DEVICE's value as a torch device name: auto is the GPU if torch sees one."""
+    if wanted in (None, "", "auto"):
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return wanted
+
+
+def describe_device(device):
+    device = torch.device(device)
+    return f"GPU ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else "CPU"
+
+
 class Learner:
-    def __init__(self, config, publisher, rounds, checkpoint_dir=None, stats=None):
+    def __init__(self, config, publisher, rounds, checkpoint_dir=None, stats=None, device="cpu"):
         """publisher: has publish(pb.Weights); rounds: has receive() and ack(), normally a RoundClient;
         stats: has add() and set(), normally a StatsReporter (rpc/stats.py), or None to report nothing."""
         self.config = config
@@ -89,7 +103,7 @@ class Learner:
         self.publisher = publisher
         self.rounds = rounds
         self.checkpoint_dir = checkpoint_dir
-        self.model = make_model(config)
+        self.model = make_model(config, device=device)
         self.policy = self.model.policy
         self.version = 0
         self.run_id = None
@@ -104,7 +118,7 @@ class Learner:
         self._config = config_to_proto(config)
         self._round_started = time.monotonic()  # when the current version was published
         log(f"learner: {'resumed from ' + resumed_from if resumed_from else 'fresh start'}, "
-            f"run {self.run_id} at v{self.version}, sha={state_dict_digest(self.policy.state_dict())}")
+            f"run {self.run_id} at v{self.version} on {describe_device(self.model.device)}, sha={state_dict_digest(self.policy.state_dict())}")
         self.publisher.publish(self._weights_message())
 
     def _resume(self):
@@ -218,7 +232,8 @@ def main():
     try:
         learner = Learner(config, WeightsPublisher(coordinator_address), RoundClient(coordinator_address),
                           os.environ.get("LEARNER_CHECKPOINT_DIR") or None,
-                          stats=StatsReporter(coordinator_address, "learner"))
+                          stats=StatsReporter(coordinator_address, "learner"),
+                          device=pick_device(os.environ.get("LEARNER_DEVICE")))
     except checkpoint.ConfigMismatch as e:
         log(f"learner: refusing to resume, the newest checkpoint has a different config: {e}\n"
             f"learner: to start a new run, move the checkpoint folder away")

@@ -112,8 +112,21 @@ services:
 
   learner:
     <<: *sts2-runtime
-    # Same image, but no game: skip the game-check entrypoint and run the learner.
+    # The same Dockerfile, built with the CUDA torch (its own image), and no
+    # game: skip the game-check entrypoint and run the learner.
+    build:
+      context: .
+      dockerfile: docker/sts2/Dockerfile
+      target: runtime
+      args:
+        TORCH_INDEX: cu128   # CUDA 12.8 build: any recent NVIDIA driver runs it
+      additional_contexts:
+        coordinator: service:coordinator
+    image: sts2-learner:${STS2_TAG:-dev}
     entrypoint: ["python3", "/opt/sts/app/run_learner.py"]
+    # The GPU, through the NVIDIA container toolkit's CDI spec (docs/runbook.md).
+    devices:
+      - nvidia.com/gpu=all
     restart: unless-stopped        # after a crash it comes back and resumes from its checkpoint
     volumes:
       - ${STS2_RUN_DIR:-./run}/sts2-learner:/learner     # checkpoints survive the container; delete them to start over
@@ -123,6 +136,7 @@ services:
       COORDINATOR_ADDR: coordinator:50052
       LEARNER_CHECKPOINT_DIR: /learner/checkpoints
       LEARNER_N_STEPS: ${LEARNER_N_STEPS:-}         # shorter rollouts for quick test runs
+      LEARNER_DEVICE: ${LEARNER_DEVICE:-auto}       # auto: the GPU if there is one, else the CPU
 
   prometheus:
     # Scrapes the coordinator's /metrics every 5 s and keeps the history. Its

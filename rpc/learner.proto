@@ -152,6 +152,8 @@ message PolicyConfig {
   repeated int32 policy_layers = 9;
   repeated int32 value_layers = 10;
   double reward_scale = 11;
+  int32 embed_dim = 12;
+  int32 row_width_scale = 13;
 }
 
 // n_steps of experience, played with the weights (run_id, policy_version).
