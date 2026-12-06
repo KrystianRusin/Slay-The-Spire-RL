@@ -108,3 +108,10 @@ def test_a_ppo_update_runs_and_moves_the_weights():
 def test_an_unknown_architecture_is_refused():
     with pytest.raises(ValueError, match="mlp or attention"):
         make_model(TrainingConfig(architecture="lstm"))
+
+
+def test_training_groups_fights_apart_from_map_and_shop_screens():
+    fight, shop = observe(combat()), observe(load_sts2("shop"))
+    observations = {key: th.cat([fight[key], shop[key], fight[key]]).numpy() for key in fight}
+    groups = make_model(SMALL).policy.minibatch_groups(observations)
+    assert groups[0] == groups[2] != groups[1]

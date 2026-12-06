@@ -45,14 +45,24 @@ class CustomRolloutBuffer(RolloutBuffer):
         if self.pos == self.buffer_size:
             self.full = True
 
-    def get(self, batch_size=None):
-        """Yield minibatches over the filled steps, in a fresh random order on every call."""
+    def get(self, batch_size=None, groups=None):
+        """Yield minibatches over the filled steps, in a fresh random order on every call.
+
+        groups: one label per step (an array over the filled steps). Steps with
+        the same label are kept together: shuffled, sorted by label, cut into
+        minibatches, and the minibatches shuffled. A minibatch only mixes labels
+        where one group ends and the next begins.
+        """
         if batch_size is None:
             batch_size = self.pos
         indices = np.random.permutation(self.pos)
+        if groups is not None:
+            indices = indices[np.argsort(np.asarray(groups)[indices], kind="stable")]
+        batches = [indices[start:start + batch_size] for start in range(0, self.pos, batch_size)]
+        if groups is not None:
+            np.random.shuffle(batches)  # else every epoch would go fights first, then the rest
 
-        for start in range(0, self.pos, batch_size):
-            batch_indices = indices[start:start + batch_size]
+        for batch_indices in batches:
             yield {
                 "observations": {key: self.to_torch(obs[batch_indices]) for key, obs in self.observations.items()},
                 "actions": self.to_torch(self.actions[batch_indices]),

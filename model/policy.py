@@ -58,7 +58,7 @@ class TrainingConfig:
     #   attention_width   size of each token
     #   attention_layers  rounds of every token looking at every other
     #   attention_heads   separate "questions" each token asks per round
-    architecture: str = "mlp"
+    architecture: str = "attention"
     attention_width: int = 256
     attention_layers: int = 4
     attention_heads: int = 8

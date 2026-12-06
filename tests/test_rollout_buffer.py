@@ -121,3 +121,26 @@ def test_minibatch_observations_keep_their_space_shape(observation_space):
     assert [len(batch["actions"]) for batch in batches] == [4, 4, 2]
     for key, space in observation_space.spaces.items():
         assert batches[-1]["observations"][key].shape == (2, *space.shape), key
+
+
+def test_grouped_minibatches_cover_every_step_once_and_keep_groups_together():
+    buffer = make_buffer(SINGLE_FEATURE, size=30)
+    for step in range(30):
+        add_step(buffer, reward=float(step))
+    buffer.compute_returns_and_advantage(last_values=th.tensor([[0.0]]), dones=False)
+    groups = np.array([step % 3 for step in range(30)])  # three groups of 10, interleaved
+
+    batches = [batch["rewards"].numpy().astype(int) for batch in buffer.get(5, groups=groups)]
+
+    np.testing.assert_array_equal(np.sort(np.concatenate(batches)), np.arange(30))
+    assert all(len(batch) == 5 for batch in batches)
+    # 10 steps per group, 5 per minibatch: no minibatch mixes groups.
+    assert all(len(set(groups[batch])) == 1 for batch in batches)
+
+
+def test_with_groups_the_short_minibatch_can_come_anywhere_and_the_rest_stay_full():
+    buffer = make_buffer(SINGLE_FEATURE, size=10)
+    fill(buffer)
+    sizes = {tuple(len(b["actions"]) for b in buffer.get(4, groups=np.zeros(10))) for _ in range(30)}
+    assert all(sorted(order) == [2, 4, 4] for order in sizes)
+    assert len(sizes) > 1  # the order of minibatches is shuffled, the short one included

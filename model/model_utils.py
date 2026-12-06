@@ -67,9 +67,12 @@ def train(model, buffer, progress_remaining=1.0):
     returns_variance = np.var(returns)
     explained_variance = 1 - np.var(returns - values) / returns_variance if returns_variance > 0 else float("nan")
 
+    # A policy can ask for similar steps to share minibatches (sts2/attention.py).
+    group = getattr(model.policy, "minibatch_groups", None)
+    groups = group({key: obs[:buffer.pos] for key, obs in buffer.observations.items()}) if group else None
     for _ in range(model.n_epochs):
         epoch = []
-        for batch in buffer.get(model.batch_size):
+        for batch in buffer.get(model.batch_size, groups=groups):
             loss = ppo_loss(model.policy, batch, clip_range, model.ent_coef, model.vf_coef)
             ratio = loss.ratio.detach()
             if first_ratio is None:

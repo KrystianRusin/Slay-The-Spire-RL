@@ -1,3 +1,4 @@
+import numpy as np
 import torch as th
 from torch import nn
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
@@ -48,7 +49,13 @@ class AttentionExtractor(BaseFeaturesExtractor):
         # absent rows are masked so nothing attends to them.
         # The global row is always present (it carries the value and the global actions).
         keep = present.any(dim=0)
-        encoded = self.encoder(tokens[:, keep], src_key_padding_mask=~present[:, keep])
+        # On a GPU (the learner) the transformer layers run in bfloat16, about
+        # twice as fast; everything else stays float32. Actors run on the CPU
+        # in float32, so the learner's log-probs differ from theirs by a little
+        # (measured: up to ~3% in the probability ratio, mean ~0.6%, well
+        # inside PPO's 20% clip). The first-ratio check reads ~0.03, not ~0.
+        with th.autocast(device_type="cuda", dtype=th.bfloat16, enabled=tokens.is_cuda):
+            encoded = self.encoder(tokens[:, keep], src_key_padding_mask=~present[:, keep]).float()
         out = tokens.new_zeros(tokens.shape)
         out[:, keep] = self.norm(encoded)
         out = out * present.unsqueeze(-1)  # absent rows: zeros (their actions are masked anyway)
@@ -133,6 +140,16 @@ class ValueHead(nn.Module):
 
 class AttentionPolicy(MaskableActorCriticPolicy):
     """MaskablePPO's policy with the pointer and value heads in place of its two output Linears."""
+
+    @staticmethod
+    def minibatch_groups(observations):
+        """A group per step, for training to put similar steps in the same minibatch (see
+        CustomRolloutBuffer.get). A minibatch pays attention for every row present in any of
+        its steps, so mixing fights (hand, enemies) with map and shop screens (options) makes
+        every step carry both. Grouped: ~40% less time per round."""
+        in_fight = observations["hand_num"][:, :, 0].any(axis=1)
+        has_options = observations["options_num"][:, :, 0].any(axis=1)
+        return in_fight.astype(np.int8) * 2 + has_options.astype(np.int8)
 
     def _build(self, lr_schedule):
         super()._build(lr_schedule)

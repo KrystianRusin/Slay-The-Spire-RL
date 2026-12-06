@@ -132,9 +132,9 @@ def test_an_actor_builds_the_learners_network_from_the_config_it_was_sent(start)
 
     assert state_dict_digest(actor_model.policy.state_dict()) == state_dict_digest(learner.policy.state_dict())
     assert (actor_model.n_steps, actor_model.gamma) == (256, 0.9)
-    # the default network has different layers, so the learner's weights don't fit it
+    # a network built another way (here the MLP) can't take the learner's weights
     with pytest.raises(RuntimeError):
-        make_model(TrainingConfig()).policy.load_state_dict(state_dict)
+        make_model(TrainingConfig(architecture="mlp")).policy.load_state_dict(state_dict)
 
 
 def test_submitting_before_fetching_weights_is_an_error(start, rollout):
