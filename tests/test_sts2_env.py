@@ -262,3 +262,12 @@ def test_walking_into_a_boss_fight_pays_for_the_hp_left():
 
     # Only on the way in: the turns of the fight itself don't pay it again.
     assert env.calculate_reward(boss, copy.deepcopy(boss)) == pytest.approx(-0.005)
+
+
+def test_a_payload_missing_the_players_hp_costs_nothing_overall():
+    env = Sts2Env()
+    before = load_sts2("map_select")
+    blank = copy.deepcopy(before)
+    blank["player"] = dict(before["player"], hp=0, max_hp=0)  # some payload without the player's HP
+    there, back = env.calculate_reward(before, blank), env.calculate_reward(blank, before)
+    assert there + back == pytest.approx(2 * -0.005)

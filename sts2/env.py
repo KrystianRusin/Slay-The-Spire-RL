@@ -500,7 +500,11 @@ class Sts2Env(gym.Env):
             reward += float(floor - prev_floor)
 
         prev_player, player = previous.get("player") or {}, current.get("player") or {}
-        max_hp = max(_f(player.get("max_hp")), 1.0)
+        # Either payload's max HP, the larger: a payload that now and then
+        # reports the player without HP (0 / missing) would otherwise make the
+        # drop to 0 count against max HP 1 (-2 x 25 HP = -50) and the way back
+        # against the real one (+0.76), and the run lose ~49 for nothing.
+        max_hp = max(_f(player.get("max_hp")), _f(prev_player.get("max_hp")), 1.0)
         if prev_player and player:
             reward += HP_WEIGHT * (_f(player.get("hp")) - _f(prev_player.get("hp"))) / max_hp
 
