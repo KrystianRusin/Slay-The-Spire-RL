@@ -1,0 +1,110 @@
+"""The attention network: shapes, slot symmetry, absent rows, and that it trains."""
+import copy
+
+import pytest
+import torch as th
+
+from model.model_utils import train
+from model.policy import TrainingConfig, make_model
+from sts2.env import N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
+from tests.conftest import load_sts2
+from tests.rollouts import fill, make_buffer
+
+SMALL = TrainingConfig(n_steps=64, batch_size=32, architecture="attention", embed_dim=8, attention_width=32,
+                       attention_layers=2, attention_heads=4)
+
+
+@pytest.fixture(scope="module")
+def model():
+    th.manual_seed(0)
+    return make_model(SMALL)
+
+
+def observe(payload):
+    env = Sts2Env()
+    env.update_game_state(payload)
+    return {key: th.as_tensor(value)[None] for key, value in env.observe().items()}
+
+
+def combat(enemies=3, hand=4):
+    """A fight with distinct enemies and cards, so swapping two of them changes the observation."""
+    payload = copy.deepcopy(load_sts2("combat_play"))
+    first = payload["enemies"][0]
+    payload["enemies"] = [dict(first, index=i, hp=10 + 7 * i, max_hp=40 + i) for i in range(enemies)]
+    card = payload["hand"][0]
+    payload["hand"] = [dict(card, index=i, cost=i % 3, damage=6 + i) for i in range(hand)]
+    return payload
+
+
+def logits(model, obs):
+    with th.no_grad():
+        features = model.policy.extract_features(obs, model.policy.features_extractor)
+        return model.policy.action_net(features)[0]
+
+
+def swap_rows(obs, group, a, b):
+    swapped = {key: value.clone() for key, value in obs.items()}
+    for kind in ("ids", "num"):
+        rows = swapped[f"{group}_{kind}"][0]
+        rows[[a, b]] = rows[[b, a]]
+    return swapped
+
+
+def test_it_scores_every_action_and_values_the_position(model):
+    obs = observe(combat())
+    assert logits(model, obs).shape == (N_ACTIONS,)
+    with th.no_grad():
+        assert model.policy.predict_values(obs).shape == (1, 1)
+
+
+def test_swapping_two_enemies_swaps_their_scores_and_nothing_else(model):
+    obs = observe(combat())
+    before, after = logits(model, obs), logits(model, swap_rows(obs, "enemies", 0, 1))
+    # Enemy row j is target j + 1. A card aimed at enemy 0 before is aimed at it in row 1 after.
+    expected = before.clone()
+    for base, sources in ((PLAY_BASE, 10), (POTION_BASE, 5)):
+        for s in range(sources):
+            first, second = base + s * TARGETS + 1, base + s * TARGETS + 2
+            expected[[first, second]] = before[[second, first]]
+    assert th.allclose(after, expected, atol=1e-5)
+
+
+def test_swapping_two_hand_cards_swaps_their_scores(model):
+    obs = observe(combat())
+    before, after = logits(model, obs), logits(model, swap_rows(obs, "hand", 0, 2))
+    card = lambda logit, h: logit[PLAY_BASE + h * TARGETS:PLAY_BASE + (h + 1) * TARGETS]
+    assert th.allclose(card(after, 0), card(before, 2), atol=1e-5)
+    assert th.allclose(card(after, 2), card(before, 0), atol=1e-5)
+
+
+def test_what_is_written_in_an_absent_row_changes_nothing(model):
+    obs = observe(combat(enemies=2))
+    noisy = {key: value.clone() for key, value in obs.items()}
+    noisy["enemies_ids"][0, 3:] = 5  # rows 3-4: no enemy there (their "present" column stays 0)
+    noisy["enemies_num"][0, 3:, 1:] = 0.7
+    assert th.allclose(logits(model, obs), logits(model, noisy), atol=1e-6)
+
+
+def test_a_decision_scores_the_same_alone_and_in_a_batch(model):
+    # In a batch, rows present in one decision are kept for all and masked in the others.
+    small, big = observe(combat(enemies=1, hand=2)), observe(combat(enemies=4, hand=7))
+    batch = {key: th.cat([small[key], big[key]]) for key in small}
+    with th.no_grad():
+        features = model.policy.extract_features(batch, model.policy.features_extractor)
+        together = model.policy.action_net(features)
+    assert th.allclose(together[0], logits(model, small), atol=1e-5)
+    assert th.allclose(together[1], logits(model, big), atol=1e-5)
+
+
+def test_a_ppo_update_runs_and_moves_the_weights():
+    th.manual_seed(1)
+    model = make_model(SMALL)
+    before = [p.detach().clone() for p in model.policy.parameters()]
+    stats = train(model, fill(make_buffer(model.observation_space, size=64)))
+    assert stats.steps == 64
+    assert any(not th.equal(a, b) for a, b in zip(before, model.policy.parameters()))
+
+
+def test_an_unknown_architecture_is_refused():
+    with pytest.raises(ValueError, match="mlp or attention"):
+        make_model(TrainingConfig(architecture="lstm"))

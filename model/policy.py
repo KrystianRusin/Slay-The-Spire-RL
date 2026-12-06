@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from sb3_contrib.ppo_mask import MaskablePPO
 
 from sts2.env import Sts2Env
+from sts2.attention import AttentionExtractor, AttentionPolicy
 from sts2.features import Sts2Extractor
 
 
@@ -50,6 +51,17 @@ class TrainingConfig:
     row_width_scale: int = 4
     policy_layers: tuple = (1024, 1024, 512)
     value_layers: tuple = (1024, 1024, 512)
+    # "mlp" (the above, sts2/features.py) or "attention" (sts2/attention.py:
+    # a transformer over every card, enemy, option..., then a head that scores
+    # each action from the tokens it involves). For attention, embed_dim is
+    # used, the row and layer sizes above are not; its own sizes:
+    #   attention_width   size of each token
+    #   attention_layers  rounds of every token looking at every other
+    #   attention_heads   separate "questions" each token asks per round
+    architecture: str = "mlp"
+    attention_width: int = 256
+    attention_layers: int = 4
+    attention_heads: int = 8
 
 
 def make_model(config, env=None, device="cpu"):
@@ -57,8 +69,27 @@ def make_model(config, env=None, device="cpu"):
 
     env only supplies the observation and action spaces; it is never stepped here.
     """
+    # One extractor for both heads in either: the value and the policy look at the same game.
+    if config.architecture == "attention":
+        policy = AttentionPolicy
+        policy_kwargs = {"net_arch": {"pi": [], "vf": []},  # no MLP: the heads read the tokens directly
+                         "features_extractor_class": AttentionExtractor,
+                         "features_extractor_kwargs": {"embed_dim": config.embed_dim,
+                                                       "width": config.attention_width,
+                                                       "layers": config.attention_layers,
+                                                       "heads": config.attention_heads},
+                         "share_features_extractor": True}
+    elif config.architecture == "mlp":
+        policy = "MultiInputPolicy"
+        policy_kwargs = {"net_arch": {"pi": list(config.policy_layers), "vf": list(config.value_layers)},
+                         "features_extractor_class": Sts2Extractor,
+                         "features_extractor_kwargs": {"embed_dim": config.embed_dim,
+                                                       "width_scale": config.row_width_scale},
+                         "share_features_extractor": True}
+    else:
+        raise ValueError(f"architecture must be mlp or attention, not {config.architecture!r}")
     return MaskablePPO(
-        "MultiInputPolicy",
+        policy,
         env if env is not None else Sts2Env(),
         n_steps=config.n_steps,
         gamma=config.gamma,
@@ -68,12 +99,6 @@ def make_model(config, env=None, device="cpu"):
         clip_range=config.clip_range,
         n_epochs=config.n_epochs,
         batch_size=config.batch_size,
-        policy_kwargs={"net_arch": {"pi": list(config.policy_layers),
-                                    "vf": list(config.value_layers)},
-                       "features_extractor_class": Sts2Extractor,
-                       "features_extractor_kwargs": {"embed_dim": config.embed_dim,
-                                                     "width_scale": config.row_width_scale},
-                       # One extractor for both heads: the value and the policy look at the same game.
-                       "share_features_extractor": True},
+        policy_kwargs=policy_kwargs,
         device=device,
     )

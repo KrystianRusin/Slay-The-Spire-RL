@@ -154,6 +154,10 @@ message PolicyConfig {
   double reward_scale = 11;
   int32 embed_dim = 12;
   int32 row_width_scale = 13;
+  string architecture = 14;
+  int32 attention_width = 15;
+  int32 attention_layers = 16;
+  int32 attention_heads = 17;
 }
 
 // n_steps of experience, played with the weights (run_id, policy_version).
