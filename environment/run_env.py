@@ -218,7 +218,7 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
     config = config or TrainingConfig()
     rng = rng or random.Random()
     make_host = make_host or (lambda: Host(log_file=open(os.devnull, "w")))
-    env = Sts2Env()
+    env = Sts2Env(gamma=config.gamma)  # the HP reward is discounted like the learner's returns
     device = th.device("cuda" if th.cuda.is_available() else "cpu")
     model = make_model(config, env=env, device=device)
     if initial_state_dict is not None:

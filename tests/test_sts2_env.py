@@ -271,3 +271,18 @@ def test_a_payload_missing_the_players_hp_costs_nothing_overall():
     blank["player"] = dict(before["player"], hp=0, max_hp=0)  # some payload without the player's HP
     there, back = env.calculate_reward(before, blank), env.calculate_reward(blank, before)
     assert there + back == pytest.approx(2 * -0.005)
+
+
+def test_with_the_learners_discount_hp_is_a_true_potential():
+    gamma = 0.99
+    env = Sts2Env(gamma=gamma)
+    before = load_sts2("map_select")
+    max_hp = before["player"]["max_hp"]
+    hurt = copy.deepcopy(before)
+    hurt["player"]["hp"] -= 10
+    share = lambda state: state["player"]["hp"] / max_hp
+    assert env.calculate_reward(before, hurt) == pytest.approx(HP_WEIGHT * (gamma * share(hurt) - share(before)) - 0.005)
+    # Over a loss and the heal that undoes it, discounted the way returns are,
+    # the HP terms cancel up to the potential they started from.
+    there, back = env.calculate_reward(before, hurt) + 0.005, env.calculate_reward(hurt, before) + 0.005
+    assert there + gamma * back == pytest.approx(HP_WEIGHT * share(before) * (gamma ** 2 - 1))

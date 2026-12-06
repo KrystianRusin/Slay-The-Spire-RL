@@ -223,10 +223,14 @@ BOSS_DAMAGE_WEIGHT = 4.0
 # Paid on walking into a boss fight, times the share of max HP still left, so
 # HP spent carelessly in the act costs something at the fight that matters.
 BOSS_ARRIVAL_HP = 5.0
-# Each point of HP lost costs as much as each point healed pays, as a share of
-# max HP. Symmetric on purpose: then HP only says *when* damage happened. With
-# losses weighted more than heals, every hit was a standing penalty, which
-# pushed the policy to block instead of kill, and to rest instead of upgrade.
+# HP is rewarded as a potential: HP_WEIGHT x (gamma x share after - share
+# before), share = HP / max HP. Losses and heals weigh the same: with losses
+# weighted more, every hit was a standing penalty, which pushed the policy to
+# block instead of kill. And gamma (the learner's discount, Sts2Env(gamma=))
+# is what makes it a true potential (Ng et al., 1999): HP shaping then can't
+# change which strategy is best. Without it, HP healed now looked worth more
+# than the same HP lost later, so resting beat upgrading at every campfire.
+# The price is a small cost each step for HP held: (1 - gamma) x share x 2.
 HP_WEIGHT = 2.0
 # Paid for killing an enemy, times its share of the fight's total HP, so all of
 # a fight's kills add up to KILL_BONUS. Damage pays the same however it's
@@ -248,8 +252,10 @@ class Sts2Env(gym.Env):
     """Encodes payloads and translates actions. Never steps the game itself:
     the actor loop sends the commands and feeds the replies back in."""
 
-    def __init__(self, character="Ironclad", ascension=0):
+    def __init__(self, character="Ironclad", ascension=0, gamma=1.0):
+        """gamma: the learner's discount, for the HP reward (see HP_WEIGHT); actors pass TrainingConfig.gamma."""
         super().__init__()
+        self.gamma = gamma
         self.action_space = spaces.Discrete(N_ACTIONS)
         space = {}
         for name, group in GROUPS.items():
@@ -481,7 +487,7 @@ class Sts2Env(gym.Env):
           + the share of the fight's enemy HP removed (x BOSS_DAMAGE_WEIGHT in a boss fight)
           +KILL_BONUS x a killed enemy's share of the fight's HP
           +BOSS_ARRIVAL_HP x the share of max HP left, on entering a boss fight
-          +/-HP_WEIGHT x the share of max HP healed or lost
+          +HP_WEIGHT x (gamma x the share of max HP after - before)
           -0.005 per action, so dithering costs something
 
         Beating a boss is worth about as much as the floors that led to it: with
@@ -506,7 +512,7 @@ class Sts2Env(gym.Env):
         # against the real one (+0.76), and the run lose ~49 for nothing.
         max_hp = max(_f(player.get("max_hp")), _f(prev_player.get("max_hp")), 1.0)
         if prev_player and player:
-            reward += HP_WEIGHT * (_f(player.get("hp")) - _f(prev_player.get("hp"))) / max_hp
+            reward += HP_WEIGHT * (self.gamma * _f(player.get("hp")) - _f(prev_player.get("hp"))) / max_hp
 
         was_combat = previous.get("decision") == "combat_play"
         decision = current.get("decision")
