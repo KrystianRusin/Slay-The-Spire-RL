@@ -2,8 +2,9 @@
 
 A checkpoint holds the policy weights, the optimizer state (Adam's running
 averages), the version number, the config, and the training run's ID (which
-names these weights' run, so it stays the same across resumes). Files are named v000123.pt and
-only the newest few are kept.
+names these weights' run, so it stays the same across resumes). Files are named v000123.pt.
+The newest few are kept, plus every MILESTONE-th version for good, so an
+earlier, better policy can still be gone back to if training gets worse.
 
 Each file is written under a temporary name and then renamed. A rename is all
 or nothing, so a crash part way through a save leaves the previous checkpoints
@@ -18,6 +19,11 @@ import torch
 from model.policy import TrainingConfig
 
 KEEP = 3
+MILESTONE = 100
+# Settings that only steer the update, not the network's shape or what actors
+# compute: a run can resume with these changed (lower the entropy bonus when
+# progress stalls, say). Anything else changed means a different run.
+TUNABLE = ("learning_rate", "ent_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
 _NAME = re.compile(r"^v(\d+)\.pt$")
 _TEMP_SUFFIX = ".tmp"
 
@@ -43,7 +49,7 @@ def list_checkpoints(directory):
 
 
 def save_checkpoint(directory, version, model, config, run_id, keep=KEEP):
-    """Write version's checkpoint, then delete all but the newest keep. Returns its path."""
+    """Write version's checkpoint, then delete all but the newest keep and the milestones. Returns its path."""
     os.makedirs(directory, exist_ok=True)
     path = checkpoint_path(directory, version)
     temp = path + _TEMP_SUFFIX
@@ -60,8 +66,9 @@ def save_checkpoint(directory, version, model, config, run_id, keep=KEEP):
         os.fsync(f.fileno())  # on disk before the rename makes it the newest
     os.replace(temp, path)
 
-    for _, old in list_checkpoints(directory)[:-keep]:
-        os.remove(old)
+    for old_version, old in list_checkpoints(directory)[:-keep]:
+        if old_version % MILESTONE:
+            os.remove(old)
     for name in os.listdir(directory):  # leftovers from a save that crashed
         if name.endswith(_TEMP_SUFFIX):
             os.remove(os.path.join(directory, name))
@@ -78,24 +85,32 @@ def load_latest(directory):
     # map_location: a checkpoint saved by a GPU learner loads anywhere (restore
     # copies the weights onto the model's own device).
     state = torch.load(path, weights_only=True, map_location="cpu")
+    # Fields added since the checkpoint was saved take their defaults.
+    known = {field.name for field in dataclasses.fields(TrainingConfig)}
     state["config"] = TrainingConfig(**{
         key: tuple(value) if isinstance(value, list) else value
-        for key, value in state["config"].items()
+        for key, value in state["config"].items() if key in known
     })
     state["path"] = path
     return state
 
 
 def check_config(saved, wanted):
-    """Raise ConfigMismatch naming every field where saved and wanted differ."""
+    """Raise ConfigMismatch naming every field where saved and wanted differ, apart from
+    TUNABLE ones. Returns the TUNABLE changes, as text, for the log."""
     saved_fields, wanted_fields = dataclasses.asdict(saved), dataclasses.asdict(wanted)
     differences = [f"{key}: checkpoint has {saved_fields[key]}, asked for {wanted_fields[key]}"
                    for key in wanted_fields if saved_fields.get(key) != wanted_fields[key]]
-    if differences:
-        raise ConfigMismatch("; ".join(differences))
+    blocking = [d for d in differences if d.split(":")[0] not in TUNABLE]
+    if blocking:
+        raise ConfigMismatch("; ".join(blocking))
+    return [d for d in differences if d.split(":")[0] in TUNABLE]
 
 
 def restore(model, state):
     """Load a checkpoint's weights and optimizer state into model."""
     model.policy.load_state_dict(state["policy"])
     model.policy.optimizer.load_state_dict(state["optimizer"])
+    # The optimizer state carries the learning rate it was saved with: use the model's own.
+    for group in model.policy.optimizer.param_groups:
+        group["lr"] = model.learning_rate

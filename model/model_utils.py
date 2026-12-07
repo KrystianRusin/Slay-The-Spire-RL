@@ -27,6 +27,8 @@ class TrainStats(NamedTuple):
     returns_mean: float
     returns_std: float
     explained_variance: float
+    # Epochs run before the KL brake stopped the update (n_epochs if it didn't).
+    epochs: float = 0.0
 
 
 def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef):
@@ -55,7 +57,7 @@ def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef):
     return PPOLoss(total, policy_loss, value_loss, entropy_loss, ratio)
 
 
-def train(model, buffer, progress_remaining=1.0):
+def train(model, buffer, progress_remaining=1.0, target_kl=0.0):
     """One PPO update over buffer: n_epochs of shuffled minibatches.
 
     Errors propagate, so a broken update can't pass for a working one.
@@ -70,6 +72,7 @@ def train(model, buffer, progress_remaining=1.0):
     # A policy can ask for similar steps to share minibatches (sts2/attention.py).
     group = getattr(model.policy, "minibatch_groups", None)
     groups = group({key: obs[:buffer.pos] for key, obs in buffer.observations.items()}) if group else None
+    epochs_run, braked = 0, False
     for _ in range(model.n_epochs):
         epoch = []
         for batch in buffer.get(model.batch_size, groups=groups):
@@ -85,9 +88,16 @@ def train(model, buffer, progress_remaining=1.0):
 
             approx_kl = th.mean(ratio - 1 - th.log(ratio))
             epoch.append([loss.policy.item(), loss.value.item(), loss.entropy.item(), approx_kl.item()])
+            if target_kl and approx_kl.item() > 1.5 * target_kl:
+                braked = True  # the policy moved far enough for this round
+                break
+        epochs_run += 1
+        if braked:
+            break
 
     policy_loss, value_loss, entropy_loss, approx_kl = np.mean(epoch, axis=0)
     first_error = th.abs(first_ratio - 1)
     return TrainStats(buffer.pos, float(policy_loss), float(value_loss), float(entropy_loss), float(approx_kl),
                       first_error.mean().item(), first_error.max().item(),
-                      float(np.mean(returns)), float(np.std(returns)), float(explained_variance))
+                      float(np.mean(returns)), float(np.std(returns)), float(explained_variance),
+                      float(epochs_run))

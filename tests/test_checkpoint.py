@@ -176,3 +176,22 @@ def test_the_checkpoint_is_on_disk_before_actors_can_get_the_version(tmp_path, m
 
     assert published_when_saved == [0]  # v1 was saved while actors were still served v0
     assert service.version == 1
+
+
+def test_every_hundredth_version_is_kept_for_good(tmp_path):
+    model = make_model(CONFIG)
+    for version in range(95, 206):
+        checkpoint.save_checkpoint(str(tmp_path), version, model, CONFIG, "run-a")
+    assert [v for v, _ in checkpoint.list_checkpoints(str(tmp_path))] == [100, 200, 203, 204, 205]
+
+
+def test_tuning_settings_can_change_on_resume_and_take_effect(tmp_path):
+    train_one_round(LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path)), seed=0)
+    tuned = TrainingConfig(n_steps=128, policy_layers=(32,), value_layers=(16,),
+                           learning_rate=1e-5, ent_coef=0.001, target_kl=0.02)
+
+    resumed = LearnerService(tuned, Recorder(), checkpoint_dir=str(tmp_path))
+
+    assert resumed.version == 1
+    assert resumed.model.ent_coef == 0.001
+    assert all(group["lr"] == 1e-5 for group in resumed.model.policy.optimizer.param_groups)

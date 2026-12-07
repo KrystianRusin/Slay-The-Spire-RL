@@ -127,7 +127,8 @@ class Learner:
         if state is None:
             return None
         # Carrying on under different settings would mix two runs into one.
-        checkpoint.check_config(state["config"], self.config)
+        for change in checkpoint.check_config(state["config"], self.config):
+            log(f"learner: resuming with a changed setting: {change}")
         checkpoint.restore(self.model, state)
         self.version = state["version"]
         self.run_id = state.get("run_id")  # None in checkpoints from before runs had IDs: a new one is made
@@ -175,7 +176,7 @@ class Learner:
             self.rounds.ack(self.run_id, self.version)
             raise NothingToTrain(f"every rollout in the round for v{self.version} was dropped")
         started = time.monotonic()
-        stats = train(self.model, merge_rollouts(rollouts, self.model))
+        stats = train(self.model, merge_rollouts(rollouts, self.model), target_kl=self.config.target_kl)
         trained = self.version
         if self.checkpoint_dir:
             # Saved before it is published: once an actor can play with a version,
@@ -196,7 +197,7 @@ class Learner:
             f"first |ratio-1| mean={stats.first_ratio_error_mean:.6f} "
             f"max={stats.first_ratio_error_max:.6f}, "
             f"returns mean={stats.returns_mean:.2f} std={stats.returns_std:.2f}, "
-            f"explained_variance={stats.explained_variance:.3f}")
+            f"explained_variance={stats.explained_variance:.3f}, epochs={stats.epochs:.0f}/{self.model.n_epochs}")
         log(f"learner: round for v{trained} took {round_seconds:.1f}s, "
             f"{stats.steps / round_seconds:.2f} steps/s overall, "
             f"rollouts arrived over {self._arrival_spread:.1f}s")
@@ -211,6 +212,7 @@ class Learner:
                             ("explained_variance", stats.explained_variance),
                             ("returns_mean", stats.returns_mean), ("returns_std", stats.returns_std),
                             ("first_ratio_error_max", stats.first_ratio_error_max),
+                            ("epochs", stats.epochs),
                             ("train_seconds", train_seconds), ("round_seconds", round_seconds),
                             ("steps_per_second", stats.steps / round_seconds)):
             self.stats.set(f"learner_{name}", value=value)

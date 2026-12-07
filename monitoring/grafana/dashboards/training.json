@@ -42,7 +42,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "(sum by (character) (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         },
         {
@@ -51,7 +51,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "(sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "all"
         },
         {
@@ -71,7 +71,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -165,7 +165,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum by (character) (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum by (character) (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         },
         {
@@ -174,7 +174,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "all"
         },
         {
@@ -194,7 +194,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           },
           "min": 0
@@ -299,7 +299,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "(sum (rate(sts_episode_floors_climbed_sum[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "floors"
         }
       ],
@@ -346,7 +346,7 @@
           "custom": {
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -409,7 +409,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "act 2"
         }
       ],
@@ -456,7 +456,7 @@
           "custom": {
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           }
         },
@@ -522,7 +522,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -580,7 +580,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum by (character) (rate(sts_episode_reward_gain_sum[$smoothing])) - sum by (character) (rate(sts_episode_reward_loss_sum[$smoothing]))) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum by (character) (rate(sts_episode_reward_gain_sum[$smoothing])) - sum by (character) (rate(sts_episode_reward_loss_sum[$smoothing]))) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         },
         {
@@ -589,7 +589,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episode_reward_gain_sum[$smoothing])) - sum (rate(sts_episode_reward_loss_sum[$smoothing]))) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episode_reward_gain_sum[$smoothing])) - sum (rate(sts_episode_reward_loss_sum[$smoothing]))) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "all"
         },
         {
@@ -609,7 +609,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -703,7 +703,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (rate(sts_episode_steps_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "(sum by (character) (rate(sts_episode_steps_sum[$smoothing])) / sum by (character) (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         }
       ],
@@ -714,7 +714,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -784,7 +784,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "reach act 1 boss"
         },
         {
@@ -793,7 +793,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "beat act 1 boss"
         },
         {
@@ -802,7 +802,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "reach act 2 boss"
         },
         {
@@ -811,7 +811,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_act_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_act_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"2\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "beat act 2 boss"
         },
         {
@@ -820,7 +820,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) or sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) * 0) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "reach act 3 boss"
         },
         {
@@ -829,7 +829,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum (rate(sts_episodes_total{outcome=\"victory\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing]))",
+          "expr": "((sum (rate(sts_episodes_total{outcome=\"victory\"}[$smoothing])) or sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing])) * 0) / sum (rate(sts_episodes_reached_boss_total{act=\"3\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "beat act 3 boss"
         }
       ],
@@ -840,7 +840,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           },
           "min": 0
@@ -899,7 +899,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum by (character) (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))",
+          "expr": "((sum by (character) (rate(sts_episodes_reached_act_total{act=\"2\"}[$smoothing])) or sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing])) * 0) / sum by (character) (rate(sts_episodes_reached_boss_total{act=\"1\"}[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         },
         {
@@ -919,7 +919,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           },
           "min": 0
@@ -1044,7 +1044,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -1166,7 +1166,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (rate(sts_turns_ended_early_total[$smoothing])) / sum by (character) (rate(sts_turns_ended_total[$smoothing]))",
+          "expr": "(sum by (character) (rate(sts_turns_ended_early_total[$smoothing])) / sum by (character) (rate(sts_turns_ended_total[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         }
       ],
@@ -1177,7 +1177,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           },
           "min": 0
@@ -1236,7 +1236,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum (rate(sts_potions_used_total[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))",
+          "expr": "(sum (rate(sts_potions_used_total[$smoothing])) / sum (rate(sts_episodes_total{outcome!=\"host_error\"}[$smoothing]))) and on() (sum (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "used per run"
         },
         {
@@ -1256,7 +1256,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -1314,7 +1314,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (character) (rate(sts_rest_choices_total{option=\"SMITH\"}[$smoothing])) / sum by (character) (rate(sts_rest_choices_total[$smoothing]))",
+          "expr": "(sum by (character) (rate(sts_rest_choices_total{option=\"SMITH\"}[$smoothing])) / sum by (character) (rate(sts_rest_choices_total[$smoothing]))) and on(character) (sum by (character) (increase(sts_episodes_total{outcome!=\"host_error\"}[$smoothing])) >= 20)",
           "legendFormat": "{{character}}"
         }
       ],
@@ -1325,7 +1325,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true,
+            "spanNulls": 300000,
             "axisSoftMax": 0.1
           },
           "min": 0
@@ -1609,7 +1609,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -1913,7 +1913,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -1997,7 +1997,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -2065,7 +2065,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -2134,7 +2134,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -2202,7 +2202,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -2280,7 +2280,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -2618,7 +2618,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -2686,7 +2686,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -2755,7 +2755,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -2824,7 +2824,7 @@
             "lineWidth": 2,
             "fillOpacity": 0,
             "showPoints": "never",
-            "spanNulls": true
+            "spanNulls": 300000
           },
           "min": 0
         },

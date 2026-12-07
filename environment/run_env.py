@@ -24,8 +24,10 @@ from sts2.metrics import FightTracker, PlayTracker, ProgressTracker, card_reward
 from sts2.vocab import CHARACTERS
 
 # A run that hasn't ended after this many decisions is cut off: a policy that
-# found a loop (buy, refuse, buy...) mustn't stall its actor forever.
-MAX_RUN_STEPS = int(os.environ.get("STS2_MAX_RUN_STEPS", "4000"))
+# found a loop (buy, refuse, buy...) mustn't stall its actor forever. Real runs
+# are far shorter (measured: 99.9% under ~750 decisions, the longest act 3 run
+# ~1,350), and every decision past that is spent going round a loop.
+MAX_RUN_STEPS = int(os.environ.get("STS2_MAX_RUN_STEPS", "1500"))
 # Refusals in a row on one payload before the run is abandoned as stuck.
 MAX_REFUSALS = 20
 
@@ -157,6 +159,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     card_choices = []  # (chosen, options) for each card reward answered
     refusals = 0
     outcome = "cut_off"
+    result_extra = {}
     while actor.episode_steps < MAX_RUN_STEPS:
         climb.see(actor.env.state)
         if actor.env.is_done(actor.env.state):
@@ -165,6 +168,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         fight.see(actor.env.state)
         action, command = actor.decide()
         if command is None:
+            play.see(actor.env.state, {"action": "select (no host command)"})
             actor.internal()
             continue
         choice = card_reward_choice(actor.env.state, command)
@@ -182,6 +186,14 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         actor.accepted(reply)
     else:
         actor.cut_off()
+        # Where it went round in circles: the last decisions, and the screen it was stuck on.
+        stuck = actor.env.state or {}
+        result_extra = {"last_decisions": play.recent(), "stuck_on": {
+            "decision": stuck.get("decision"), "event_name": stuck.get("event_name"),
+            "description": (stuck.get("description") or "")[:300],
+            "options": [{"index": o.get("index"), "title": o.get("title"), "locked": o.get("is_locked"),
+                         "description": (o.get("description") or "")[:200]}
+                        for o in stuck.get("options") or []]}}
     state = actor.env.state or {}
     climb.see(state)  # the last payload, if the run was cut off before it was shown
     act_reached = state.get("act") or (state.get("context") or {}).get("act")
@@ -190,7 +202,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
               "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
               "seconds": round(time.monotonic() - started, 1),
               "floors_climbed": climb.floors_climbed(), "boss_acts": sorted(climb.bosses),
-              "play": play.result()}
+              "play": play.result(), **result_extra}
     if card_choices:
         result["card_choices"] = card_choices  # reported, then dropped before the episode log
     if outcome == "defeat":

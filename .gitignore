@@ -30,3 +30,6 @@ rpc/*_pb2_grpc.py
 
 # Generated from rpc/learner.proto at image build
 coordinator/gen/
+
+# Personal development notes (not committed)
+notes/

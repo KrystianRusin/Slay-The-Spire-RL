@@ -158,6 +158,7 @@ message PolicyConfig {
   int32 attention_width = 15;
   int32 attention_layers = 16;
   int32 attention_heads = 17;
+  double target_kl = 18;
 }
 
 // n_steps of experience, played with the weights (run_id, policy_version).

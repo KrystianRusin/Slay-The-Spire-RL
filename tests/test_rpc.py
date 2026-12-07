@@ -234,7 +234,7 @@ def test_a_round_with_nothing_usable_is_acked_then_stops_the_learner(start, stac
 
 
 def test_a_training_failure_stops_the_learner(start, rollout, monkeypatch):
-    monkeypatch.setattr(run_learner, "train", lambda *args: 1 / 0)
+    monkeypatch.setattr(run_learner, "train", lambda *args, **kwargs: 1 / 0)
     learner, connect = start()
     client = connect("actor-a")
     client.get_weights()

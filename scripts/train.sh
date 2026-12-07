@@ -21,16 +21,18 @@
 # so `docker compose up --build ...` for development starts a separate stack
 # (project sts2, tag dev, ./run) next to it.
 #
-# NUM_ACTORS [8] leaves most of the CPU free for development. STS2_ASCENSION [0].
-# Changing NUM_ACTORS between runs is fine; changing settings in
-# model/policy.py makes the learner refuse to resume (move run/train/sts2-learner
-# aside to start over).
+# NUM_ACTORS [12] leaves some CPU free for development. STS2_ASCENSION [0].
+# Changing NUM_ACTORS between runs is fine. In model/policy.py, the tuning
+# settings (model/checkpoint.py TUNABLE: learning rate, entropy bonus, KL brake,
+# clip, epochs, minibatch) can change and the run resumes; changing any other
+# makes the learner refuse to resume (move run/train/sts2-learner aside to
+# start over).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export STS2_TAG=train STS2_RUN_DIR=./run/train STS2_MONITORING_DIR=./run/train/monitoring
 export GRAFANA_PORT=${GRAFANA_PORT:-3001} PROMETHEUS_PORT=${PROMETHEUS_PORT:-9091}
-export NUM_ACTORS=${NUM_ACTORS:-8}
+export NUM_ACTORS=${NUM_ACTORS:-12}
 FROZEN_COMPOSE=run/train/compose.yaml
 # --project-directory . keeps the relative paths in the copy (./run, build
 # contexts) pointing at the repo root, as they do in the original.
@@ -63,6 +65,10 @@ case "${1:-}" in
   update)
     build_frozen
     "${COMPOSE[@]}" up -d learner actor
+    # build_frozen replaced run/train/monitoring; Prometheus and Grafana still
+    # point at the deleted folder (Grafana then fails to load the dashboard)
+    # until they restart. Their history is in a volume and survives.
+    "${COMPOSE[@]}" restart prometheus grafana
     ;;
   stop)
     "${COMPOSE[@]}" down

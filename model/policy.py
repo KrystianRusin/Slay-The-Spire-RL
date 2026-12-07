@@ -34,7 +34,14 @@ class TrainingConfig:
     # network, and to ~0.09 at 1e-4 with this one. Bigger networks move more
     # per step at the same rate.
     learning_rate: float = 3e-5
-    ent_coef: float = 0.01
+    # How much the loss rewards staying random, to keep exploring. Lowered from
+    # 0.01: once progress slowed at the act 2 wall, that pull outweighed the
+    # little left to learn, entropy crept up (0.68 -> 0.78 over a night) and
+    # the policy got worse.
+    ent_coef: float = 0.003
+    # The KL brake: an update stops its remaining epochs once a minibatch's
+    # approx KL (how far the policy moved) passes 1.5x this. 0 turns it off.
+    target_kl: float = 0.03
     clip_range: float = 0.2
     n_epochs: int = 4
     batch_size: int = 512

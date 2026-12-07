@@ -244,3 +244,14 @@ def test_play_habits_are_reported_with_the_run():
     assert stats.get("sts_potions_used_total", character="Silent", room_type="Elite") == 2
     assert stats.get("sts_rest_choices_total", character="Silent", option="HEAL") == 1
     assert stats.get("sts_potions_held_at_death_sum", character="Silent") == 2
+
+
+def test_decisions_are_counted_by_screen_and_the_last_ones_kept():
+    play = PlayTracker()
+    for _ in range(PlayTracker.RECENT + 5):
+        play.see({"decision": "shop"}, {"action": "buy_card", "args": {"card_index": 1}})
+    play.see({"decision": "map_select"}, {"action": "select_map_node"})
+    assert play.result()["decisions"] == {"shop": PlayTracker.RECENT + 5, "map_select": 1}
+    recent = play.recent()
+    assert len(recent) == PlayTracker.RECENT
+    assert recent[-1] == "map_select: select_map_node" and recent[0] == "shop: buy_card {'card_index': 1}"

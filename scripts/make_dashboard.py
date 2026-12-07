@@ -22,6 +22,13 @@ W = "$smoothing"
 # Runs that really ended (host errors are left out of the sums in sts2/metrics.py).
 RUNS = 'sts_episodes_total{outcome!="host_error"}'
 VERSION = ("max(coordinator_weights_version)", "version")
+# Lines join across gaps up to this long (a missed scrape), not across a stop
+# of training: that is left blank instead of a straight line over the hours.
+SPAN_GAPS_MS = 5 * 60 * 1000
+# A share or mean is only drawn when its window holds at least this many runs.
+# Around a stop or restart the window holds a handful, and one lucky run
+# would swing the line to 0% or 80%.
+MIN_RUNS = 20
 
 
 class Layout:
@@ -87,7 +94,7 @@ def timeseries(title, description, queries, unit="short", version_line=False, mi
                       "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "white"}},
                                      {"id": "custom.lineWidth", "value": 3}]})
     defaults = {"unit": unit, "custom": {"lineWidth": 2, "fillOpacity": 0, "showPoints": "never",
-                                         "spanNulls": True}}
+                                         "spanNulls": SPAN_GAPS_MS}}
     if min_zero:
         defaults["min"] = 0
     if unit == "percentunit":
@@ -118,7 +125,7 @@ def against_version(title, description, query, legend, unit="short"):
                 {"id": "sortBy", "options": {"sort": [{"field": "version", "desc": False}]}},
             ],
             "fieldConfig": {"defaults": {"unit": unit, "custom": {
-                                "lineWidth": 2, "showPoints": "never", "spanNulls": True,
+                                "lineWidth": 2, "showPoints": "never", "spanNulls": SPAN_GAPS_MS,
                                 **({"axisSoftMax": 0.1} if unit == "percentunit" else {})}},
                             "overrides": [{"matcher": {"id": "byName", "options": "version"},
                                            "properties": [{"id": "unit", "value": "none"},
@@ -185,6 +192,12 @@ def card_table(title, description):
                         "sortBy": [{"displayName": "Score (vs an average card)", "desc": True}]}}
 
 
+def enough_runs(expr, by="character", window=W):
+    """expr, only where the window has at least MIN_RUNS runs (per character when by is set)."""
+    group = f"sum by ({by}) " if by else "sum "
+    return f"({expr}) and on({by or ''}) ({group}(increase({RUNS}[{window}])) >= {MIN_RUNS})"
+
+
 def per_run(numerator, by="character", window=W, zero_if_none=False):
     """A sum per run: e.g. mean floor = floors added up / runs, over window.
 
@@ -195,7 +208,7 @@ def per_run(numerator, by="character", window=W, zero_if_none=False):
     top = f"{group}(rate({numerator}[{window}]))"
     if zero_if_none:
         top = f"({top} or {group}(rate({RUNS}[{window}])) * 0)"
-    return f"{top} / {group}(rate({RUNS}[{window}]))"
+    return enough_runs(f"{top} / {group}(rate({RUNS}[{window}]))", by, window)
 
 
 CLIMBED_BUCKET = "sts_episode_floors_climbed_bucket"
@@ -214,12 +227,12 @@ def boss_win_rate(act, by=None):
     else:
         beaten = f'{group}(rate(sts_episodes_reached_act_total{{act="{int(act) + 1}"}}[{W}]))'
     reached = f'{group}(rate(sts_episodes_reached_boss_total{{act="{act}"}}[{W}]))'
-    return f"({beaten} or {reached} * 0) / {reached}"
+    return enough_runs(f"({beaten} or {reached} * 0) / {reached}", by)
 
 
 def ratio(numerator, denominator, by="character"):
     """One counter's rate over another's, by character: e.g. turns ended early / turns ended."""
-    return f"sum by ({by}) (rate({numerator}[{W}])) / sum by ({by}) (rate({denominator}[{W}]))"
+    return enough_runs(f"sum by ({by}) (rate({numerator}[{W}])) / sum by ({by}) (rate({denominator}[{W}]))", by)
 
 
 def climbed_quantile(q):
@@ -233,8 +246,8 @@ REWARD_LOSS = "sts_episode_reward_loss_sum"
 
 def mean_reward(by="character", window=W):
     group = f"sum by ({by}) " if by else "sum "
-    return (f"({group}(rate({REWARD}[{window}])) - {group}(rate({REWARD_LOSS}[{window}]))) / "
-            f"{group}(rate({RUNS}[{window}]))")
+    return enough_runs(f"({group}(rate({REWARD}[{window}])) - {group}(rate({REWARD_LOSS}[{window}]))) / "
+                       f"{group}(rate({RUNS}[{window}]))", by, window)
 
 
 def range_per_run(numerator, by="character"):

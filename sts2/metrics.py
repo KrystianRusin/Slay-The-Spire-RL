@@ -36,6 +36,8 @@ the other outcomes' runs. A run's reward can be negative, but a Prometheus
 counter can only go up, so it is split in two: mean reward = (gain - loss) / runs.
 """
 
+import collections
+
 from sts2.env import _card_name, progress
 
 CARD_REWARD = "sts_card_reward"  # the ranking's name
@@ -102,8 +104,12 @@ class ProgressTracker:
 class PlayTracker:
     """Counts habits worth watching, from each command it sent and the payload it answered."""
 
+    RECENT = 30  # decisions kept, to show where a cut-off run was stuck
+
     def __init__(self):
         self.turns = 0
+        self.decisions = {}  # screen type -> decisions made on it
+        self.last = collections.deque(maxlen=self.RECENT)
         self.early = 0  # turns ended with energy left and a playable card
         self.potions = {}  # room type -> potions used there
         self.rest = {}  # campfire option -> times chosen
@@ -111,6 +117,10 @@ class PlayTracker:
 
     def see(self, state, command):
         """state: the payload command answered; call once the game accepts it."""
+        decision = state.get("decision") or "unknown"
+        self.decisions[decision] = self.decisions.get(decision, 0) + 1
+        args = (command or {}).get("args")
+        self.last.append(f"{decision}: {(command or {}).get('action')}" + (f" {args}" if args else ""))
         player = state.get("player") or {}
         if "potions" in player:
             self.potions_held = len(player.get("potions") or [])
@@ -131,7 +141,12 @@ class PlayTracker:
 
     def result(self):
         return {"turns": self.turns, "turns_ended_early": self.early, "potions_used": dict(self.potions),
-                "rest_choices": dict(self.rest), "potions_held": self.potions_held}
+                "rest_choices": dict(self.rest), "potions_held": self.potions_held,
+                "decisions": dict(self.decisions)}
+
+    def recent(self):
+        """The last RECENT decisions, oldest first, as "screen: action {args}"."""
+        return list(self.last)
 
 
 def card_reward_choice(state, command):

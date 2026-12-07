@@ -115,3 +115,11 @@ def test_training_groups_fights_apart_from_map_and_shop_screens():
     observations = {key: th.cat([fight[key], shop[key], fight[key]]).numpy() for key in fight}
     groups = make_model(SMALL).policy.minibatch_groups(observations)
     assert groups[0] == groups[2] != groups[1]
+
+
+def test_the_kl_brake_stops_an_update_that_moves_too_far():
+    th.manual_seed(1)
+    model = make_model(SMALL)
+    model.policy.optimizer.param_groups[0]["lr"] = 0.05  # big steps: KL passes any small target at once
+    stats = train(model, fill(make_buffer(model.observation_space, size=64)), target_kl=1e-4)
+    assert stats.epochs < model.n_epochs
