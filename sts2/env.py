@@ -240,12 +240,30 @@ KILL_BONUS = 1.0
 # Decisions that happen inside a fight (choosing cards to discard, exhaust...)
 # without ending it.
 MID_FIGHT_DECISIONS = {"card_select"}
+# Some events crash inside the headless host (Crystal Sphere, The Trial,
+# Amalgamator...). The event is then dead, but the host keeps showing its
+# options and accepts every choice without changing anything. When the same
+# event screen comes back this many times in a row, with nothing about the
+# player changed either, leaving is made the only legal action.
+DEAD_EVENT_REPEATS = 5
 
 
 def progress(state):
     """(act, floor) the payload is at: from its context, else the top level (some payloads have both)."""
     context = state.get("context") or {}
     return (int(context.get("act") or state.get("act") or 0), int(context.get("floor") or state.get("floor") or 0))
+
+
+def event_screen(state):
+    """What an event screen shows, and the player's state, to tell a screen that
+    came back unchanged from a new one. None for anything but an event."""
+    if (state or {}).get("decision") != "event_choice":
+        return None
+    player = state.get("player") or {}
+    options = tuple((o.get("index"), o.get("title"), o.get("is_locked"), o.get("description"))
+                    for o in state.get("options") or [])
+    return (state.get("event_name"), state.get("description"), options, player.get("hp"),
+            player.get("max_hp"), player.get("gold"), len(player.get("deck") or []))
 
 
 class Sts2Env(gym.Env):
@@ -272,6 +290,7 @@ class Sts2Env(gym.Env):
         self.state = None
         self._fight = None  # (act, floor) of the fight in progress
         self._fight_hp = {}  # enemy index -> max HP, for every enemy seen in that fight
+        self._event_screen, self.event_repeats = None, 0  # see DEAD_EVENT_REPEATS
         self._new_decision()
 
     def _new_decision(self):
@@ -283,6 +302,13 @@ class Sts2Env(gym.Env):
     def update_game_state(self, state):
         self.state = state
         self._new_decision()
+        screen = event_screen(state)
+        self.event_repeats = self.event_repeats + 1 if screen is not None and screen == self._event_screen else 0
+        self._event_screen = screen
+
+    @property
+    def event_is_dead(self):
+        return self.event_repeats >= DEAD_EVENT_REPEATS
 
     @property
     def options(self):
@@ -411,6 +437,8 @@ class Sts2Env(gym.Env):
         """
         state = self.state or {}
         decision = state.get("decision")
+        if (self.state or {}).get("decision") == "event_choice" and self.event_is_dead:
+            return {SKIP: action("leave_room")}  # the only way out of a dead event
         legal = {}
         if decision == "combat_play":
             legal[END_TURN] = action("end_turn")

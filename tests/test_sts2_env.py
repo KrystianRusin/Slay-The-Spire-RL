@@ -286,3 +286,27 @@ def test_with_the_learners_discount_hp_is_a_true_potential():
     # the HP terms cancel up to the potential they started from.
     there, back = env.calculate_reward(before, hurt) + 0.005, env.calculate_reward(hurt, before) + 0.005
     assert there + gamma * back == pytest.approx(HP_WEIGHT * share(before) * (gamma ** 2 - 1))
+
+
+def test_an_event_that_keeps_coming_back_unchanged_is_left():
+    # A crashed event in the host: every choice is accepted and the same screen returns.
+    from sts2.env import DEAD_EVENT_REPEATS, SKIP, action
+    env = Sts2Env()
+    event = load_sts2("event_choice")
+    env.update_game_state(event)
+    for _ in range(DEAD_EVENT_REPEATS - 1):
+        env.update_game_state(copy.deepcopy(event))
+    assert len(env.commands()) > 1  # still choosing
+    env.update_game_state(copy.deepcopy(event))
+    assert env.commands() == {SKIP: action("leave_room")}
+
+
+def test_an_event_screen_where_something_changed_is_not_a_repeat():
+    from sts2.env import DEAD_EVENT_REPEATS
+    env = Sts2Env()
+    event = load_sts2("event_choice")
+    for gold in range(DEAD_EVENT_REPEATS + 2):  # e.g. paying gold each time: the event is working
+        changed = copy.deepcopy(event)
+        changed["player"]["gold"] = gold
+        env.update_game_state(changed)
+    assert not env.event_is_dead

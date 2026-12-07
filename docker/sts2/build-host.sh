@@ -15,6 +15,9 @@ source /opt/sts2/game-version.sh
 
 GAME=${STS2_GAME_DIR:-/game}
 OUT=${STS2_HOST_DIR:-/out}
+# The sts2-cli source: the copy baked into the image, or a local checkout
+# mounted in (scripts/build_dev_host.sh), for trying fixes before pushing them.
+SRC=${STS2_CLI_SRC:-/src/sts2-cli}
 DATA=$GAME/data_sts2_linuxbsd_x86_64
 
 require_pinned_game "$GAME"
@@ -22,7 +25,10 @@ require_pinned_game "$GAME"
 
 # Start clean: a half-finished earlier build must not leave stale DLLs behind.
 rm -rf "$OUT/sts2-cli" "$OUT/BUILT_FOR.json"
-cp -a /src/sts2-cli "$OUT/sts2-cli"
+cp -a "$SRC" "$OUT/sts2-cli"
+# A local checkout brings its git history and earlier build output; the
+# image's copy has neither.
+rm -rf "$OUT/sts2-cli/.git" "$OUT/sts2-cli/src/"*/bin "$OUT/sts2-cli/src/"*/obj
 # setup.sh finds the .pck by searching the folder it's given and its parent,
 # so handing it the data folder finds /game/SlayTheSpire2.pck too.
 "$OUT/sts2-cli/setup.sh" "$DATA"

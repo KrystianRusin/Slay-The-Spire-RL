@@ -31,6 +31,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export STS2_TAG=train STS2_RUN_DIR=./run/train STS2_MONITORING_DIR=./run/train/monitoring
+# Always the main host build, never a development one (scripts/build_dev_host.sh).
+export STS2_HOST_DIR=./run/sts2-host
 export GRAFANA_PORT=${GRAFANA_PORT:-3001} PROMETHEUS_PORT=${PROMETHEUS_PORT:-9091}
 export NUM_ACTORS=${NUM_ACTORS:-12}
 FROZEN_COMPOSE=run/train/compose.yaml

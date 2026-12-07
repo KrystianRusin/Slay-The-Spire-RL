@@ -157,6 +157,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     climb = ProgressTracker()
     play = PlayTracker()
     card_choices = []  # (chosen, options) for each card reward answered
+    dead_events = []  # events that crashed in the host and were left (sts2/env.py DEAD_EVENT_REPEATS)
     refusals = 0
     outcome = "cut_off"
     result_extra = {}
@@ -182,6 +183,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         refusals = 0
         if choice:
             card_choices.append(choice)
+        if actor.env.event_is_dead:
+            dead_events.append(actor.env.state.get("event_name"))
         play.see(actor.env.state, command)
         actor.accepted(reply)
     else:
@@ -203,6 +206,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
               "seconds": round(time.monotonic() - started, 1),
               "floors_climbed": climb.floors_climbed(), "boss_acts": sorted(climb.bosses),
               "play": play.result(), **result_extra}
+    if dead_events:
+        result["dead_events"] = dead_events
     if card_choices:
         result["card_choices"] = card_choices  # reported, then dropped before the episode log
     if outcome == "defeat":

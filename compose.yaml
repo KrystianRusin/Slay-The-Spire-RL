@@ -69,7 +69,7 @@ services:
     user: "${UID:-1000}:${GID:-1000}"
     volumes:
       - *sts2-game
-      - ./run/sts2-host:/out
+      - ${STS2_HOST_DIR:-./run/sts2-host}:/out
     environment:
       STS2_ALLOW_ANY_VERSION: ${STS2_ALLOW_ANY_VERSION:-0}
 
@@ -79,7 +79,7 @@ services:
     network_mode: none
     volumes:
       - *sts2-game
-      - ./run/sts2-host:/sts2-host:ro
+      - ${STS2_HOST_DIR:-./run/sts2-host}:/sts2-host:ro
       - ./run/sts2-random:/instance
     environment:
       STS2_RUNS: ${STS2_RUNS:-10}
@@ -92,7 +92,7 @@ services:
     command: ["python3", "/opt/sts/app/run_actor.py"]
     volumes:
       - *sts2-game
-      - ./run/sts2-host:/sts2-host:ro
+      - ${STS2_HOST_DIR:-./run/sts2-host}:/sts2-host:ro
       - ${STS2_RUN_DIR:-./run}/sts2-actors:/instances
     environment:
       STS2_INSTANCE_ROOT: /instances  # each container uses /instances/<its hostname>
@@ -189,7 +189,7 @@ services:
     network_mode: host
     volumes:
       - ${STS2_RUN_DIR:-./run}/sts2-learner:/learner:ro
-      - ./run/sts2-host:/sts2-host:ro
+      - ${STS2_HOST_DIR:-./run/sts2-host}:/sts2-host:ro
 
 volumes:
   prometheus-data:   # named per compose project: sts2_prometheus-data, sts2-train_prometheus-data

@@ -20,8 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 git \
 
 # sts2-cli (MIT): a C# host that runs the game's logic with Godot replaced by
 # stubs, driven by JSON lines on stdin/stdout. Pinned to one commit: its IL
-# patches and adapters are written against specific game builds.
-ARG STS2_CLI_REPO=https://github.com/wuhao21/sts2-cli.git
+# patches and adapters are written against specific game builds. Our fork of
+# wuhao21/sts2-cli, for fixes to events that crash headless (sent upstream too).
+ARG STS2_CLI_REPO=https://github.com/KrystianRusin/sts2-cli.git
 ARG STS2_CLI_COMMIT=fec723a
 RUN git clone -q "$STS2_CLI_REPO" /src/sts2-cli \
     && cd /src/sts2-cli && git checkout -q "$STS2_CLI_COMMIT" \
