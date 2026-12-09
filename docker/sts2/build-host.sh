@@ -26,9 +26,11 @@ require_pinned_game "$GAME"
 # Start clean: a half-finished earlier build must not leave stale DLLs behind.
 rm -rf "$OUT/sts2-cli" "$OUT/BUILT_FOR.json"
 cp -a "$SRC" "$OUT/sts2-cli"
-# A local checkout brings its git history and earlier build output; the
-# image's copy has neither.
-rm -rf "$OUT/sts2-cli/.git" "$OUT/sts2-cli/src/"*/bin "$OUT/sts2-cli/src/"*/obj
+# A local checkout brings its git history, earlier build output, and the text
+# tables committed upstream (from an older game build, with a marker that makes
+# setup.sh skip extracting fresh ones). The image's copy has none of these.
+rm -rf "$OUT/sts2-cli/.git" "$OUT/sts2-cli/src/"*/bin "$OUT/sts2-cli/src/"*/obj \
+       "$OUT/sts2-cli/localization_eng" "$OUT/sts2-cli/localization_zhs"
 # setup.sh finds the .pck by searching the folder it's given and its parent,
 # so handing it the data folder finds /game/SlayTheSpire2.pck too.
 "$OUT/sts2-cli/setup.sh" "$DATA"

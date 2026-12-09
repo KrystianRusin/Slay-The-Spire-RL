@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 git \
 # patches and adapters are written against specific game builds. Our fork of
 # wuhao21/sts2-cli, for fixes to events that crash headless (sent upstream too).
 ARG STS2_CLI_REPO=https://github.com/KrystianRusin/sts2-cli.git
-ARG STS2_CLI_COMMIT=fec723a
+ARG STS2_CLI_COMMIT=97c0026
 RUN git clone -q "$STS2_CLI_REPO" /src/sts2-cli \
     && cd /src/sts2-cli && git checkout -q "$STS2_CLI_COMMIT" \
     # The repo ships text tables extracted from the game. Drop them so this
