@@ -148,6 +148,31 @@ def bars(title, description, queries, unit="short", decimals=1, sort=True):
     return panel
 
 
+def character_table(title, description, columns):
+    """One row per character, one column per query, over the selected time range.
+
+    columns: (header, instant query by character, unit). Each query comes back
+    as its own table of (character, value); "merge" joins them on character.
+    """
+    queries = [(query, "") for _, query, _ in columns]
+    names = {f"Value #{chr(65 + i)}": header for i, (header, _, _) in enumerate(columns)}
+    return {"type": "table", "title": title, "description": description, "datasource": DATASOURCE,
+            "targets": [{**t, "format": "table"} for t in targets(queries, instant=True)],
+            "transformations": [
+                {"id": "merge", "options": {}},
+                {"id": "organize", "options": {"excludeByName": {"Time": True}, "renameByName": names,
+                                               "indexByName": {"character": 0, **{
+                                                   name: i + 1 for i, name in enumerate(names)}}}},
+            ],
+            "fieldConfig": {"defaults": {}, "overrides": [
+                {"matcher": {"id": "byName", "options": header},
+                 "properties": [{"id": "unit", "value": unit},
+                                {"id": "decimals", "value": 2 if unit == "percentunit" else 0}]}
+                for header, _, unit in columns]},
+            "options": {"showHeader": True, "cellHeight": "sm",
+                        "sortBy": [{"displayName": columns[-1][0], "desc": True}]}}
+
+
 def heatmap(title, description, query):
     """Prometheus histogram buckets over time: each cell is how many runs ended in that bucket."""
     return {"type": "heatmap", "title": title, "description": description, "datasource": DATASOURCE,
@@ -250,9 +275,20 @@ def mean_reward(by="character", window=W):
                        f"{group}(rate({RUNS}[{window}]))", by, window)
 
 
-def range_per_run(numerator, by="character"):
-    return (f"sum by ({by}) (increase({numerator}[$__range])) / "
-            f"sum by ({by}) (increase({RUNS}[$__range]))")
+def range_per_run(numerator, by="character", zero_if_none=False):
+    """A sum per run over the selected time range (zero_if_none: as for per_run)."""
+    top = f"sum by ({by}) (increase({numerator}[$__range]))"
+    if zero_if_none:
+        top = f"({top} or sum by ({by}) (increase({RUNS}[$__range])) * 0)"
+    return f"{top} / sum by ({by}) (increase({RUNS}[$__range]))"
+
+
+# How far runs get, as the counter of runs that got past each boss: beating
+# the act 1 boss is reaching act 2, the act 2 boss act 3, the act 3 boss a win.
+BEAT_BOSS = {"1": 'sts_episodes_reached_act_total{act="2"}',
+             "2": 'sts_episodes_reached_act_total{act="3"}',
+             "3": 'sts_episodes_total{outcome="victory"}'}
+WINS = BEAT_BOSS["3"]
 
 
 def build():
@@ -269,19 +305,42 @@ def build():
                            (per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "all")],
                           unit="percentunit", version_line=True, min_zero=True), 12, 9)
     layout.add(against_version("Floors climbed by version", "Each point: the mean floors climbed at one moment, "
-                               "against the version playing then.", per_run("sts_episode_floors_climbed_sum", by=None), "floors"), 8, 8)
+                               "against the version playing then.", per_run("sts_episode_floors_climbed_sum", by=None), "floors"), 12, 8)
     layout.add(against_version("Act 2 rate by version", "Each point: the share of runs reaching act 2 at one "
                                "moment, against the version playing then.",
                                per_run('sts_episodes_reached_act_total{act="2"}', by=None, zero_if_none=True), "act 2",
-                               unit="percentunit"), 8, 8)
-    layout.add(timeseries("Wins per hour", "Runs won (act 3's boss beaten).",
-                          [('sum(increase(sts_episodes_total{outcome="victory"}[1h])) or vector(0)', "wins / hour")],
-                          min_zero=True), 8, 8)
+                               unit="percentunit"), 12, 8)
     layout.add(timeseries("Mean reward per run", "The training signal itself, by character.",
                           [(mean_reward(), "{{character}}"), (mean_reward(by=None), "all")],
                           version_line=True), 12, 8)
     layout.add(timeseries("Mean decisions per run", "Longer runs usually mean it survives longer.",
                           [(per_run("sts_episode_steps_sum"), "{{character}}")]), 12, 8)
+
+    layout.section("How far each character gets")
+    layout.add(stat("Runs won (in range)", "Runs won (act 3's boss beaten) during the selected time range, "
+                    "all characters. Set the range to e.g. 30 days for the all-time count.",
+                    [(f"round(sum(increase({WINS}[$__range]))) or vector(0)", "")]), 4, 8)
+    layout.add(character_table(
+        "By character (in range)", "Over the selected time range: runs played, and the share of all runs "
+        "that beat each act's boss (act 3's boss = the run won).",
+        [("Runs", f"round(sum by (character) (increase({RUNS}[$__range])))", "short"),
+         ("Wins", f"round(sum by (character) (increase({WINS}[$__range])) "
+                  f"or sum by (character) (increase({RUNS}[$__range])) * 0)", "short"),
+         *((f"Beat act {act} boss", range_per_run(BEAT_BOSS[act], zero_if_none=True), "percentunit")
+           for act in ("1", "2", "3"))]), 10, 8)
+    layout.add(timeseries("Beat act 2 boss, by character", "Share of runs that beat the act 2 boss "
+                          "(reached act 3). Act 1's is \"Runs reaching act 2\" above.",
+                          [(per_run(BEAT_BOSS["2"], zero_if_none=True), "{{character}}"),
+                           (per_run(BEAT_BOSS["2"], by=None, zero_if_none=True), "all")],
+                          unit="percentunit", min_zero=True), 10, 8)
+    layout.add(timeseries("Win rate, by character", "Share of runs won. Wins are rare: pick the 1h "
+                          "smoothing to see a steadier line.",
+                          [(per_run(WINS, zero_if_none=True), "{{character}}"),
+                           (per_run(WINS, by=None, zero_if_none=True), "all")],
+                          unit="percentunit", min_zero=True, version_line=True), 14, 8)
+    layout.add(timeseries("Wins per hour, by character", "Runs won in the last hour, by character.",
+                          [(f"sum by (character) (increase({WINS}[1h]))", "{{character}}"),
+                           (f"sum(increase({WINS}[1h])) or vector(0)", "all")], min_zero=True), 10, 8)
 
     layout.section("Past the first boss")
     layout.add(timeseries("Bosses reached and beaten", "For each act: the share of all runs that reached its "
