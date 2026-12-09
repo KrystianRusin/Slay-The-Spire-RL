@@ -21,6 +21,7 @@ from model.policy import TrainingConfig, make_model
 from sts2.env import Sts2Env
 from sts2.host import Host, HostError
 from sts2.metrics import FightTracker, PlayTracker, ProgressTracker, card_reward_choice, report_episode
+from sts2.replay import Recorder
 from sts2.vocab import CHARACTERS
 
 # A run that hasn't ended after this many decisions is cut off: a policy that
@@ -146,13 +147,16 @@ def launch(make_host, character, seed, ascension=0):
 def play_run(actor, host, character, seed, ascension=0, first_state=None):
     """Play one run on host to the end. Returns a result dict for the logs.
 
-    first_state is the start_run reply, if the run was already started (see launch).
+    first_state is the start_run reply, if the run was already started (see
+    launch). The result's "recording" holds the commands that played the run,
+    to replay it (sts2/replay.py); it's too long for the episode log.
     """
     started = time.monotonic()
     state = first_state if first_state is not None else host.start_run(character, seed, ascension)
     if state.get("type") == "error":
         raise HostError(f"start_run failed: {state.get('message')}")
     actor.begin_run(character, ascension, state)
+    recorder = Recorder(character, seed, ascension, state)
     fight = FightTracker()
     climb = ProgressTracker()
     play = PlayTracker()
@@ -174,6 +178,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
             continue
         choice = card_reward_choice(actor.env.state, command)
         reply = host.send(command)
+        recorder.sent(actor.env.state, command, reply)
         if reply.get("type") == "error":
             if reply.get("error_code") == "combat_turn_timeout" or refusals >= MAX_REFUSALS:
                 raise HostError(f"stuck at {actor.env.state.get('decision')}: {reply.get('message')}")
@@ -214,6 +219,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         # The fight still in progress when the game ended (None: died outside one).
         result["killed_by"] = fight.encounter()
         result["room_type"] = fight.room_type if result["killed_by"] else None
+    result["recording"] = recorder.finish(result)
     return result
 
 
@@ -294,6 +300,7 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
         if stats is not None:
             report_episode(stats, result)
         result.pop("card_choices", None)  # too long for a log line
+        result.pop("recording", None)
         if episode_log:
             with open(episode_log, "a") as f:
                 f.write(json.dumps(result) + "\n")
