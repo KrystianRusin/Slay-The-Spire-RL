@@ -51,7 +51,7 @@ build_frozen() {
 # The folders the containers mount. Made here, as you, before anything starts:
 # a folder Docker has to create for a mount is owned by root, and the
 # containers (running as you) then can't write to it.
-mkdir -p run/train/sts2-actors run/train/sts2-learner run/train/hall_of_fame
+mkdir -p run/train/sts2-actors run/train/sts2-learner run/train/hall_of_fame run/train/coordinator/rounds
 
 case "${1:-}" in
   start)

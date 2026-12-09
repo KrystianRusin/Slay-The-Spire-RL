@@ -174,7 +174,6 @@ def test_a_learner_whose_stream_breaks_asks_for_the_round_again(stack, rollout):
     wait_for_version(learner, 1)
 
 
-@pytest.mark.xfail(strict=True, reason="the coordinator keeps rounds only in memory, so a restart loses them")
 def test_an_actor_waiting_through_a_coordinator_restart_gets_the_next_version(stack, rollout):
     stack.start_coordinator(round_size=2)
     learner = stack.start_learner(CONFIG)

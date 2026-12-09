@@ -4,13 +4,26 @@
 // (run ID, version). Actors may only submit rollouts made with the weights most
 // recently published. The learner streams a round, trains on it, and acks it;
 // only the ack deletes it, so a learner that dies mid-round gets it again.
+//
+// A store opened on a folder also writes each accepted rollout there before
+// Submit returns, and reads them back when it is opened again, so a round
+// survives the coordinator restarting. Each rollout is written to a .tmp file
+// and renamed to .pb once whole, so a .pb file is never half written.
 package rounds
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
+
+	"google.golang.org/protobuf/proto"
 
 	"sts/coordinator/gen/stsv1"
 )
@@ -33,6 +46,7 @@ func (w Weights) String() string { return fmt.Sprintf("v%d of run %s", w.Version
 
 type round struct {
 	rollouts []*stsv1.Rollout // in arrival order
+	files    []string         // where each rollout is on disk, when the store has a folder
 	actors   map[string]bool
 }
 
@@ -56,7 +70,8 @@ type Result struct {
 
 // Store is safe to use from many goroutines: gRPC serves every call on its own.
 type Store struct {
-	size int // rollouts per round
+	size int    // rollouts per round
+	dir  string // where accepted rollouts are written; "" keeps them in memory only
 
 	mu        sync.Mutex
 	accepting *Weights // the weights Submit takes rollouts for; nil until weights are published
@@ -68,6 +83,83 @@ type Store struct {
 
 func NewStore(size int) *Store {
 	return &Store{size: size, rounds: map[Weights]*round{}, changed: make(chan struct{})}
+}
+
+// Open returns a store that keeps its rounds in dir, holding the rollouts
+// already there. Leftover .tmp files and files that don't parse are deleted.
+func Open(size int, dir string) (*Store, error) {
+	s := NewStore(size)
+	s.dir = dir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if !strings.HasSuffix(name, ".pb") {
+			os.Remove(path)
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		r := &stsv1.Rollout{}
+		if err := proto.Unmarshal(data, r); err != nil || r.ActorId == "" {
+			log.Printf("deleting %s: not a whole rollout", name)
+			os.Remove(path)
+			continue
+		}
+		w := Weights{r.RunId, r.PolicyVersion}
+		rd := s.rounds[w]
+		if rd == nil {
+			rd = &round{actors: map[string]bool{}}
+			s.rounds[w] = rd
+		}
+		rd.actors[r.ActorId] = true
+		rd.rollouts = append(rd.rollouts, r)
+		rd.files = append(rd.files, path)
+	}
+	for w, rd := range s.rounds {
+		log.Printf("reloaded %d rollouts for %s", len(rd.rollouts), w)
+	}
+	return s, nil
+}
+
+// write puts r in the store's folder as the n-th rollout of its round and
+// returns its path. Files sort by round, then arrival.
+func (s *Store) write(r *stsv1.Rollout, n int) (string, error) {
+	data, err := proto.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	name := fmt.Sprintf("%s-v%012d-%04d-%s.pb", url.PathEscape(r.RunId), r.PolicyVersion, n, url.PathEscape(r.ActorId))
+	path := filepath.Join(s.dir, name)
+	if err := os.WriteFile(path+".tmp", data, 0o644); err != nil {
+		os.Remove(path + ".tmp")
+		return "", err
+	}
+	return path, os.Rename(path+".tmp", path)
+}
+
+// drop deletes w's round and its files. Callers hold s.mu.
+func (s *Store) drop(w Weights) bool {
+	rd, held := s.rounds[w]
+	if held {
+		for _, path := range rd.files {
+			os.Remove(path)
+		}
+	}
+	delete(s.rounds, w)
+	return held
 }
 
 func (s *Store) Size() int { return s.size }
@@ -114,6 +206,13 @@ func (s *Store) Submit(r *stsv1.Rollout) (Result, error) {
 	if len(rd.rollouts) >= s.size {
 		return Result{Refusal: RefusedFull, Reason: fmt.Sprintf("round for v%d is already full", made.Version)}, nil
 	}
+	if s.dir != "" {
+		path, err := s.write(r, len(rd.rollouts))
+		if err != nil {
+			return Result{}, fmt.Errorf("write rollout: %w", err)
+		}
+		rd.files = append(rd.files, path)
+	}
 	rd.actors[r.ActorId] = true
 	rd.rollouts = append(rd.rollouts, r)
 	s.wake()
@@ -127,7 +226,7 @@ func (s *Store) Stream(ctx context.Context, w Weights, send func(*stsv1.Rollout)
 	s.mu.Lock()
 	for other := range s.rounds {
 		if other != w {
-			delete(s.rounds, other)
+			s.drop(other)
 		}
 	}
 	if s.rounds[w] == nil {
@@ -144,7 +243,7 @@ func (s *Store) Stream(ctx context.Context, w Weights, send func(*stsv1.Rollout)
 		complete := false
 		if rd != nil {
 			pending = rd.rollouts[sent:]
-			complete = len(rd.rollouts) == s.size
+			complete = len(rd.rollouts) >= s.size
 		}
 		s.mu.Unlock()
 
@@ -173,8 +272,7 @@ func (s *Store) Stream(ctx context.Context, w Weights, send func(*stsv1.Rollout)
 func (s *Store) Ack(w Weights) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, held := s.rounds[w]
-	delete(s.rounds, w)
+	held := s.drop(w)
 	s.wake()
 	return held
 }

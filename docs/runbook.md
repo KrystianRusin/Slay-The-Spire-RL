@@ -12,7 +12,7 @@ when launched (Properties > Updates): the setup is pinned to one game build
 ```bash
 # Only if your install isn't Flatpak Steam's default library:
 export STS2_GAME_DIR=~/.local/share/Steam/steamapps/common/"Slay the Spire 2"
-mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner   # else Docker creates them owned by root
+mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner run/coordinator/rounds   # else Docker creates them owned by root
 
 # Build the headless game host from your game files (again after a game update)
 docker compose run --rm --build sts2-build

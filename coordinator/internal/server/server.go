@@ -51,6 +51,10 @@ func (a *ActorAPI) SubmitRollout(ctx context.Context, r *stsv1.Rollout) (*stsv1.
 		a.Metrics.Rollouts.WithLabelValues(metrics.ResultNoWeights).Inc()
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
+	if err != nil {
+		log.Printf("could not keep rollout from actor %s: %v", r.ActorId, err)
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
 	switch {
 	case !result.Accepted:
 		a.Metrics.Rollouts.WithLabelValues(metrics.Refused(result.Refusal)).Inc()

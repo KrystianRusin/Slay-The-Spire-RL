@@ -68,7 +68,7 @@ launch).
 ```bash
 # One-time: build the headless game from your install.
 # Set STS2_GAME_DIR if the game isn't in Flatpak Steam's default library.
-mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner
+mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner run/coordinator/rounds
 docker compose run --rm --build sts2-build
 
 # Train (about one actor per two cores; resumes from the latest checkpoint)

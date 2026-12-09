@@ -3,6 +3,8 @@ package rounds
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -238,5 +240,97 @@ func TestManyActorsSubmittingAtOnceFillTheRoundExactly(t *testing.T) {
 	got, err := collect(context.Background(), s, v7)
 	if err != nil || accepted != actors/2 || len(got) != actors/2 {
 		t.Fatalf("accepted %d, streamed %d (err %v); want %d of each", accepted, len(got), err, actors/2)
+	}
+}
+
+// Kept on disk.
+
+func openOn(t *testing.T, size int, dir string) *Store {
+	t.Helper()
+	s, err := Open(size, dir)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	s.AcceptFor(v7)
+	return s
+}
+
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func TestARoundSurvivesTheStoreBeingOpenedAgain(t *testing.T) {
+	dir := t.TempDir()
+	s := openOn(t, 3, dir)
+	submit(t, s, rollout("a", v7))
+	submit(t, s, rollout("b", v7))
+
+	again := openOn(t, 3, dir)
+	if result := submit(t, again, rollout("c", v7)); !result.Complete {
+		t.Fatalf("the round should be complete with the two reloaded rollouts, got %+v", result)
+	}
+	got, err := collect(context.Background(), again, v7)
+	if err != nil || strings.Join(got, ",") != "a,b,c" {
+		t.Fatalf("streamed %v (%v), want a,b,c in arrival order", got, err)
+	}
+}
+
+func TestAnActorSendingAgainAfterARestartIsARepeat(t *testing.T) {
+	dir := t.TempDir()
+	submit(t, openOn(t, 2, dir), rollout("a", v7))
+
+	if result := submit(t, openOn(t, 2, dir), rollout("a", v7)); !result.Accepted || !result.Repeat {
+		t.Fatalf("got %+v, want accepted as a repeat", result)
+	}
+}
+
+func TestHalfWrittenAndUnreadableFilesAreDeletedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	submit(t, openOn(t, 2, dir), rollout("a", v7))
+	os.WriteFile(filepath.Join(dir, "run-a-v000000000007-0001-b.pb.tmp"), []byte("half"), 0o644)
+	os.WriteFile(filepath.Join(dir, "run-a-v000000000007-0002-c.pb"), []byte("\xff\xff garbage"), 0o644)
+
+	s := openOn(t, 2, dir)
+	if names := files(t, dir); len(names) != 1 {
+		t.Fatalf("files left: %v, want only a's", names)
+	}
+	if result := submit(t, s, rollout("b", v7)); !result.Complete {
+		t.Fatalf("got %+v, want b to complete the round after a", result)
+	}
+}
+
+func TestAckingARoundDeletesItsFiles(t *testing.T) {
+	dir := t.TempDir()
+	s := openOn(t, 2, dir)
+	submit(t, s, rollout("a", v7))
+	s.Ack(v7)
+	if names := files(t, dir); len(names) != 0 {
+		t.Fatalf("files left after the ack: %v", names)
+	}
+}
+
+func TestAskingForAnotherRoundDeletesTheOldRoundsFiles(t *testing.T) {
+	dir := t.TempDir()
+	submit(t, openOn(t, 2, dir), rollout("a", v7))
+
+	s := openOn(t, 1, dir)
+	v8 := Weights{RunID: "run-a", Version: 8}
+	s.AcceptFor(v8)
+	submit(t, s, rollout("a", v8))
+	if _, err := collect(context.Background(), s, v8); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	names := files(t, dir)
+	if len(names) != 1 || !strings.Contains(names[0], "v000000000008") {
+		t.Fatalf("files left: %v, want only v8's", names)
 	}
 }

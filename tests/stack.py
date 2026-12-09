@@ -7,6 +7,7 @@ COORDINATOR_BIN points elsewhere. Tests that use the stack fixture skip without 
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -27,21 +28,25 @@ WAIT_SECONDS = 30  # for things that should happen; only reached if they don't
 class Coordinator:
     """One run of the coordinator binary. port=0 picks a free port."""
 
-    def __init__(self, port=0, round_size=1):
+    def __init__(self, port=0, round_size=1, rounds_dir=None):
+        rounds = {"COORDINATOR_ROUNDS_DIR": rounds_dir} if rounds_dir else {}
         self.process = subprocess.Popen(
             [COORDINATOR_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            env={**os.environ, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
+            env={**os.environ, **rounds, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
                  "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS),
                  "COORDINATOR_METRICS_PORT": "0",  # a free port, so tests can run several at once
                  "COORDINATOR_CHOICE_FIT_SECONDS": "0.1"})  # rankings refitted quickly for tests
-        line = self.process.stdout.readline()
-        match = re.search(r"listening on port (\d+), metrics on port (\d+)", line)
-        assert match, line
+        self.log, match = [], None
+        for line in self.process.stdout:
+            self.log.append(line)
+            match = re.search(r"listening on port (\d+), metrics on port (\d+)", line)
+            if match:
+                break
+        assert match, "".join(self.log)
         self.port, self.metrics_port = int(match.group(1)), int(match.group(2))
         self.address = f"localhost:{self.port}"
         # Read its log as it comes: a pipe nobody reads fills up, and then the
         # coordinator blocks on its next log line.
-        self.log = []
         self._reader = threading.Thread(target=self._read_log, daemon=True)
         self._reader.start()
 
@@ -98,11 +103,12 @@ class Stack:
         self._port = 0
         self._round_size = 1
         self._learners = []
+        self._rounds_dir = tempfile.TemporaryDirectory()
 
     def start_coordinator(self, round_size=None):
-        """Start the coordinator, on the same port (and round size) as the last one if there was one."""
+        """Start the coordinator, on the same port, round size and rounds folder as the last one if there was one."""
         self._round_size = round_size or self._round_size
-        self.coordinator = Coordinator(self._port, self._round_size)
+        self.coordinator = Coordinator(self._port, self._round_size, self._rounds_dir.name)
         self._port = self.coordinator.port
         return self.coordinator
 
@@ -139,6 +145,7 @@ class Stack:
             self.stop_learner(running)
         if self.coordinator is not None:
             self.coordinator.kill()
+        self._rounds_dir.cleanup()
 
 
 def eventually(condition, message, timeout=WAIT_SECONDS):

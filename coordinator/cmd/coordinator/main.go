@@ -9,6 +9,7 @@
 //
 // Env: COORDINATOR_PORT [50052; 0 picks a free port], COORDINATOR_LONG_POLL_SECONDS [30],
 // COORDINATOR_ROUND_SIZE [1]: rollouts per round, one per actor,
+// COORDINATOR_ROUNDS_DIR [unset: in memory only]: where rounds are kept, so they survive a restart,
 // COORDINATOR_METRICS_PORT [9100; 0 picks a free port],
 // COORDINATOR_CHOICE_HALF_LIFE [20]: versions after which a reported pick counts half
 // (internal/choices), COORDINATOR_CHOICE_FIT_SECONDS [60]: how often the rankings are refitted.
@@ -81,7 +82,13 @@ func main() {
 		log.Fatalf("listen on metrics port %s: %v", metricsPort, err)
 	}
 
-	weightStore, roundStore, stats := weights.NewStore(), rounds.NewStore(roundSize), metrics.New(roundSize)
+	roundStore := rounds.NewStore(roundSize)
+	if dir := os.Getenv("COORDINATOR_ROUNDS_DIR"); dir != "" {
+		if roundStore, err = rounds.Open(roundSize, dir); err != nil {
+			log.Fatalf("open rounds in %s: %v", dir, err)
+		}
+	}
+	weightStore, stats := weights.NewStore(), metrics.New(roundSize)
 	ranker := choices.New(halfLife)
 	stats.Registry.MustRegister(choices.Collector{Ranker: ranker})
 	// The rankings are refitted on their own goroutine, so a fit never holds up a call.

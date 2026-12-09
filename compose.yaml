@@ -56,11 +56,15 @@ services:
       dockerfile: docker/coordinator/Dockerfile
     image: sts-coordinator:${STS2_TAG:-dev}
     init: true
-    restart: unless-stopped        # holds nothing on disk yet; the learner re-publishes its weights to it
+    restart: unless-stopped        # rounds are on disk, and the learner re-publishes its weights to it
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ${STS2_RUN_DIR:-./run}/coordinator/rounds:/rounds  # the round being played, so it survives a restart
     environment:
       COORDINATOR_PORT: "50052"
       COORDINATOR_METRICS_PORT: "9100"           # /metrics, scraped by prometheus
       COORDINATOR_ROUND_SIZE: ${NUM_ACTORS:-1}  # rollouts per training round: one per actor
+      COORDINATOR_ROUNDS_DIR: /rounds
 
   sts2-build:
     # One-shot: compiles the headless host from the game files into run/sts2-host.
