@@ -1,7 +1,7 @@
 # Local stack: headless Slay the Spire 2 + PPO training.
 #
 #   1. Build the game host once (and again whenever the game updates):
-#        mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner   # else docker creates them owned by root
+#        mkdir -p run/sts2-host run/sts2-random run/sts2-actors run/sts2-learner run/hall_of_fame   # else docker creates them owned by root
 #        docker compose run --rm --build sts2-build
 #   2. Check the game runs, with a random bot:
 #        docker compose up --build sts2-random
@@ -94,8 +94,10 @@ services:
       - *sts2-game
       - ${STS2_HOST_DIR:-./run/sts2-host}:/sts2-host:ro
       - ${STS2_RUN_DIR:-./run}/sts2-actors:/instances
+      - ${STS2_RUN_DIR:-./run}/hall_of_fame:/hall_of_fame
     environment:
       STS2_INSTANCE_ROOT: /instances  # each container uses /instances/<its hostname>
+      STS2_HALL_OF_FAME: /hall_of_fame  # each character's best runs, replayable (replay_run.py)
       COORDINATOR_ADDR: coordinator:50052  # compose gives each service a hostname = its name
       STS2_ASCENSION: ${STS2_ASCENSION:-0}
       STS2_ALLOW_ANY_VERSION: ${STS2_ALLOW_ANY_VERSION:-0}

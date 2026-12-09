@@ -224,7 +224,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
 
 
 def run_environment(env_id, experience_queue, config=None, initial_state_dict=None, next_weights=None,
-                    make_host=None, ascension=0, episode_log=None, rng=None, stats=None, policy_version=None):
+                    make_host=None, ascension=0, episode_log=None, rng=None, stats=None, policy_version=None,
+                    hall_of_fame=None):
     """Play runs forever, filling rollouts and handing them to experience_queue.
 
     config is the TrainingConfig to build the policy from (the learner's, sent
@@ -236,7 +237,8 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
     one JSON line. stats, if given, is a StatsReporter (rpc/stats.py) each run's
     result is reported to. policy_version, if given, returns the version of the
     weights being played, recorded with each run (the version playing when it
-    ended: a run can span a weights change).
+    ended: a run can span a weights change). hall_of_fame, if given, is a
+    HallOfFame (sts2/hall_of_fame.py) offered each finished run's recording.
     """
     config = config or TrainingConfig()
     rng = rng or random.Random()
@@ -300,7 +302,15 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
         if stats is not None:
             report_episode(stats, result)
         result.pop("card_choices", None)  # too long for a log line
-        result.pop("recording", None)
+        recording = result.pop("recording", None)
+        if hall_of_fame is not None and recording is not None:
+            recording["policy_version"] = result.get("policy_version")
+            try:
+                kept = hall_of_fame.consider(recording)
+                if kept:
+                    print(f"Environment {env_id}: kept in the hall of fame: {kept}", flush=True)
+            except OSError as e:  # a full disk mustn't stop the actor
+                print(f"Environment {env_id}: couldn't save to the hall of fame: {e}", flush=True)
         if episode_log:
             with open(episode_log, "a") as f:
                 f.write(json.dumps(result) + "\n")

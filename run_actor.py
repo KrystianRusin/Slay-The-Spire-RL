@@ -13,7 +13,9 @@ coordinator it uses the defaults in model/policy.py.
 
 Env: COORDINATOR_ADDR (host:port), STS_ACTOR_ID [hostname],
 STS2_HOST_DLL (set by the image's entrypoint), STS2_ASCENSION [0],
-STS2_EPISODE_LOG [episodes.jsonl in the working directory].
+STS2_EPISODE_LOG [episodes.jsonl in the working directory],
+STS2_HALL_OF_FAME [unset: none kept] the folder each character's best runs are
+kept in, shared by all actors (sts2/hall_of_fame.py).
 """
 import os
 import socket
@@ -21,6 +23,7 @@ import time
 
 from environment.run_env import run_environment
 from model.policy import TrainingConfig
+from sts2.hall_of_fame import HallOfFame
 
 
 class LoggingSink:
@@ -85,6 +88,7 @@ def main():
         episode_log=os.environ.get("STS2_EPISODE_LOG", "episodes.jsonl"),
         stats=stats,
         policy_version=policy_version,
+        hall_of_fame=HallOfFame(os.environ["STS2_HALL_OF_FAME"]) if os.environ.get("STS2_HALL_OF_FAME") else None,
     )
 
 
