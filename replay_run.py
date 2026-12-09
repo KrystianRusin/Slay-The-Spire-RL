@@ -2,11 +2,20 @@
 
     python3 replay_run.py record --character Defect --seed my-seed --out run.json
     python3 replay_run.py play run.json
+    python3 replay_run.py watch run.json [--delay 1]
 
 record plays one run with the newest checkpoint's policy (random weights if
 there is none) and saves its recording (sts2/replay.py). play starts a fresh
 host on the recording's seed, sends the same commands, prints each decision,
 and stops at the first answer that differs from the recording.
+
+watch plays the recording in the real, rendered game, through the STS2MCP mod
+(docs/runbook.md, built by scripts/build_sts2mcp.sh), from the main menu: it
+starts a run as the recording's character on its seed, then makes each
+recorded decision once the game shows the screen it was made on, checking the
+screen, act, floor, HP and gold match the recording first. Screens the
+headless host resolves itself are clicked through as when the policy plays
+live (sts2/live.py). Needs no Docker: plain python3 on the desktop.
 
 In a container, with the game check first (as the other services run):
     docker compose run --rm -v ./run/train/sts2-learner:/learner:ro -v ./run/replays:/replays \\
@@ -17,20 +26,30 @@ import argparse
 import json
 import os
 import sys
+import time
+import urllib.error
 
-import torch as th
-
-from environment.run_env import Actor, play_run
-from model import checkpoint
-from model.custom_rollout_buffer import CustomRolloutBuffer
-from model.policy import TrainingConfig, make_model
-from sts2.env import Sts2Env
-from sts2.host import Host
-from sts2.replay import Divergence, replay
+from sts2.live import URL, LiveGame
+from sts2.replay import Divergence, Unresolved, replay, resolve, where
 from sts2.vocab import CHARACTERS
+
+# Compared between the recording and the real game before each decision; on the map that
+# opens an act (floor 0), only the screen, act and gold.
+CHECKED = ("decision", "act", "floor", "hp", "gold")
+CHECKED_AT_ACT_START = ("decision", "act", "gold")
 
 
 def record(args):
+    import torch as th
+
+    from environment.run_env import Actor, play_run
+    from model import checkpoint
+    from model.custom_rollout_buffer import CustomRolloutBuffer
+    from model.policy import TrainingConfig, make_model
+    from sts2.env import Sts2Env
+    from sts2.host import Host
+
+    th.set_num_threads(2)
     state = checkpoint.load_latest(args.checkpoints) if args.checkpoints else None
     config = state["config"] if state else TrainingConfig()
     env = Sts2Env(gamma=config.gamma)
@@ -60,6 +79,8 @@ def record(args):
 
 
 def play(args):
+    from sts2.host import Host
+
     with open(args.recording) as f:
         recording = json.load(f)
     print(f"{recording['character']}, seed {recording['seed']}: recorded {recording.get('outcome')} "
@@ -83,6 +104,84 @@ def play(args):
     print(f"Replayed all {len(recording['commands'])} commands: every answer matched the recording.")
 
 
+def watch(args):
+    with open(args.recording) as f:
+        recording = json.load(f)
+    character = recording["character"]
+    steps = [entry for entry in recording["commands"] if entry["ok"]]
+    print(f"{character}, seed {recording['seed']}: recorded {recording.get('outcome')} at act "
+          f"{recording.get('act')} floor {recording.get('floor')}, {len(steps)} decisions", flush=True)
+    game = LiveGame(args.url, delay=args.delay)
+    game.seed = recording["seed"]
+    expected, step, in_run, mismatch_since = recording["start"]["at"], 0, False, None
+
+    while step < len(steps):
+        try:
+            s = game.state()
+        except (urllib.error.URLError, ConnectionError, TimeoutError, json.JSONDecodeError):
+            print("Waiting for the game: start it with the STS2MCP mod enabled (localhost:15526)...", flush=True)
+            time.sleep(3)
+            continue
+        kind = s.get("state_type")
+        if kind == "menu" and not in_run and "continue" in [str(o).lower() for o in s.get("options") or []]:
+            sys.exit("A run is in progress in the game: abandon it (main menu > Continue > Abandon), then rerun.")
+        if kind == "game_over" and in_run:
+            sys.exit(f"The run ended at step {step + 1} of {len(steps)}, before the recording did.")
+        try:
+            if game.handle_automatically(s, character):
+                continue
+        except RuntimeError as e:
+            sys.exit(f"{e}\nThe mod needs the seed patch: rebuild it (scripts/build_sts2mcp.sh), install it, "
+                     "restart the game.")
+        payload = game.to_payload(s)
+        if payload is None:
+            time.sleep(0.5)
+            continue
+        if not in_run:
+            in_run = True
+            game.act_start.clear()
+            ascension = int((s.get("run") or {}).get("ascension") or 0)
+            if ascension != recording.get("ascension", 0):
+                sys.exit(f"The game started at ascension {ascension}, the recording at {recording.get('ascension', 0)}: "
+                         "set it on the character select screen.")
+
+        seen = where(payload)
+        checked = CHECKED_AT_ACT_START if expected.get("floor") == 0 else CHECKED
+        different = {k: (expected.get(k), seen.get(k)) for k in checked if expected.get(k) != seen.get(k)}
+        if different:
+            mismatch_since = mismatch_since or time.monotonic()
+            if time.monotonic() - mismatch_since < args.patience:
+                time.sleep(0.3)
+                continue
+            message = ", ".join(f"{k} {a} in the recording, {b} in the game" for k, (a, b) in different.items())
+            if not args.keep_going:
+                sys.exit(f"Diverged before step {step + 1} ({steps[step]['text']}): {message}")
+            print(f"  (differs: {message})", flush=True)
+        entry = steps[step]
+        try:
+            command = resolve(entry["send"], entry.get("refs"), payload)
+        except Unresolved as e:
+            if time.monotonic() - (mismatch_since or time.monotonic()) >= args.patience:
+                sys.exit(f"Diverged at step {step + 1} ({entry['text']}): {e}")
+            mismatch_since = mismatch_since or time.monotonic()
+            time.sleep(0.3)
+            continue
+        mismatch_since = None
+        print(f"{step + 1:5}  act {seen.get('act')} floor {str(seen.get('floor')):>2}  hp {str(seen.get('hp')):>3}  "
+              f"gold {str(seen.get('gold')):>4}  {entry['text']}", flush=True)
+        for request in game.to_requests(command):
+            reply = game.post(request)
+            deadline = time.monotonic() + args.patience
+            while reply.get("status") != "ok" and time.monotonic() < deadline:
+                time.sleep(0.5)
+                reply = game.post(request)
+            if reply.get("status") != "ok":
+                sys.exit(f"The game refused step {step + 1} ({entry['text']}): {reply.get('error')}")
+        game.wait_until_settled(s)
+        expected, step = entry["at"], step + 1
+    print(f"Replayed all {len(steps)} decisions in the game.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -94,9 +193,15 @@ def main():
     p = sub.add_parser("play", help="replay a recording on a fresh host")
     p.add_argument("recording")
     p.add_argument("--quiet", action="store_true", help="only report the outcome")
+    w = sub.add_parser("watch", help="play a recording in the real game, through the STS2MCP mod")
+    w.add_argument("recording")
+    w.add_argument("--url", default=URL)
+    w.add_argument("--delay", type=float, default=0.5, help="seconds to pause after each action")
+    w.add_argument("--patience", type=float, default=5.0,
+                   help="seconds the game may differ from the recording, or refuse an action, before the replay stops")
+    w.add_argument("--keep-going", action="store_true", help="report differences but carry on")
     args = parser.parse_args()
-    th.set_num_threads(2)
-    record(args) if args.mode == "record" else play(args)
+    {"record": record, "play": play, "watch": watch}[args.mode](args)
 
 
 if __name__ == "__main__":

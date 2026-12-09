@@ -17,6 +17,10 @@ import threading
 import time
 
 
+# .NET never recompiles a method after its first compile, so the host's runtime patches stay in place.
+JIT_SETTINGS = {"DOTNET_TieredCompilation": "1", "DOTNET_TC_CallCounting": "0"}
+
+
 class HostError(RuntimeError):
     """The host hung, exited, or broke the protocol. The run can't continue."""
 
@@ -28,6 +32,7 @@ class Host:
         dll = dll or os.environ["STS2_HOST_DLL"]
         self.proc = subprocess.Popen(
             ["dotnet", dll],
+            env={**os.environ, **JIT_SETTINGS},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=log_file if log_file is not None else subprocess.DEVNULL,

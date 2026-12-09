@@ -108,6 +108,7 @@ class LiveGame:
         self.act_start = {}     # act -> the total floor count when it began
         self.translate = {}     # what the last payload's host-style indices mean to the mod
         self.picked = None      # character clicked on the character select screen
+        self.seed = None        # the seed new runs start on (None: the game picks one)
         self.opened = set()     # (floor, reward index) of card rewards already opened on a rewards screen
         self._last_wait = None  # the last reason printed for being idle
         self._noticed = set()   # one-off notices already printed
@@ -151,6 +152,24 @@ class LiveGame:
             time.sleep(0.1)
         return before
 
+    def wait_until_settled(self, before, timeout=10.0, quiet=0.5):
+        """Poll until the state has changed from before and then stayed the same for quiet
+        seconds, and a fight is back in the player's play phase."""
+        deadline = time.monotonic() + timeout
+        last, since = self.wait_for_change(before), time.monotonic()
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            now = self.state()
+            if now != last:
+                last, since = now, time.monotonic()
+                continue
+            battle = now.get("battle") or {}
+            playing = now.get("state_type") not in COMBAT_STATES or (
+                battle.get("is_play_phase") and battle.get("turn", "player") == "player")
+            if playing and time.monotonic() - since >= quiet:
+                return now
+        return last
+
     # --- screens the policy never sees --------------------------------------------
 
     def handle_automatically(self, s, character):
@@ -184,7 +203,10 @@ class LiveGame:
                     want = "back"  # a side menu (multiplayer, profiles, ...): head back to the main menu
             if want and want in available | ({"embark"} if screen == "character_select" else set()):
                 self.log(f"  [menu] {screen}: {want}")
-                self.post({"action": "menu_select", "option": want})
+                seed = {"seed": self.seed} if want == "embark" and self.seed else {}
+                reply = self.post({"action": "menu_select", "option": want, **seed})
+                if seed and reply.get("status") != "ok" and "seed" in str(reply.get("error")).lower():
+                    raise RuntimeError(f"The game didn't start a run on seed {self.seed}: {reply.get('error')}")
             else:
                 self._waiting(f"on the {screen!r} screen, which the agent doesn't navigate: "
                               "go back to the main menu in the game and it will carry on")
@@ -228,6 +250,10 @@ class LiveGame:
         if kind == "event" and (s.get("event") or {}).get("in_dialogue"):
             self.post({"action": "advance_dialogue"})
             return True
+        options = (s.get("event") or {}).get("options") or []
+        if kind == "event" and options and all(o.get("is_proceed") for o in options):
+            self.post({"action": "choose_event_option", "index": options[0]["index"]})
+            return True
         if kind == "rest_site":
             rest = s.get("rest_site") or {}
             if not any(o.get("is_enabled") for o in rest.get("options") or []) and rest.get("can_proceed"):
@@ -262,7 +288,8 @@ class LiveGame:
     def _context(self, s, room):
         run = s.get("run") or {}
         act, total = int(run.get("act") or 1), int(run.get("floor") or 0)
-        self.act_start.setdefault(act, max(total - 1, 0))
+        opens_on_map = act > 1 and s.get("state_type") == "map"
+        self.act_start.setdefault(act, total if opens_on_map else max(total - 1, 0))
         return {"act": act, "floor": total - self.act_start[act], "room_type": room}
 
     def _player(self, s):
@@ -332,6 +359,7 @@ class LiveGame:
                          re.search(r"\d+", select.get("prompt") or "").group(), 1)
             payload.update({"decision": "card_select", "cards": [_card(c) for c in select.get("cards") or []],
                             "min_select": count, "max_select": count})
+            self.translate["choose"] = select.get("screen_type") == "choose"
             return payload
 
         if kind == "bundle_select":
@@ -416,7 +444,8 @@ class LiveGame:
             if kind == "hand_select":
                 return [{"action": "combat_select_card", "card_index": i} for i in picks] + \
                        [{"action": "combat_confirm_selection"}]
-            return [{"action": "select_card", "index": i} for i in picks] + [{"action": "confirm_selection"}]
+            confirm = [] if self.translate.get("choose") else [{"action": "confirm_selection"}]
+            return [{"action": "select_card", "index": i} for i in picks] + confirm
         if name == "skip_select":
             return [{"action": "cancel_selection"}]
         if name == "select_bundle":

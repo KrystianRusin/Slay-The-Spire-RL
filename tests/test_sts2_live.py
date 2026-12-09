@@ -171,3 +171,34 @@ def test_a_skipped_card_reward_is_not_opened_again():
 
     assert posted == [{"action": "claim_reward", "index": 0}, {"action": "proceed"},
                       {"action": "claim_reward", "index": 0}]
+
+
+def test_an_event_page_with_only_proceed_is_clicked_through():
+    game = LiveGame(log=lambda message: None)
+    sent = []
+    game.post = lambda body: sent.append(body) or {"status": "ok"}
+    neow_done = {"state_type": "event", "event": {"event_id": "NEOW", "in_dialogue": False, "options": [
+        {"index": 0, "title": "Proceed", "is_proceed": True}]}}
+    assert game.handle_automatically(neow_done, "Silent")
+    assert sent == [{"action": "choose_event_option", "index": 0}]
+    choice = {"state_type": "event", "event": {"event_id": "NEOW", "in_dialogue": False, "options": [
+        {"index": 0, "title": "Silver Crucible", "is_proceed": False}]}}
+    assert not game.handle_automatically(choice, "Silent")
+
+
+def test_a_choose_a_card_screen_is_picked_without_confirming():
+    game = LiveGame(log=lambda message: None)
+    game.to_payload({"state_type": "card_select", "card_select": {
+        "screen_type": "choose", "prompt": "Choose a card.",
+        "cards": [{"index": 0, "name": "Echoing Slash"}, {"index": 1, "name": "Dagger Throw"}]}})
+    assert game.to_requests({"action": "select_cards", "args": {"indices": "1"}}) == [
+        {"action": "select_card", "index": 1}]
+
+
+def test_a_later_act_opens_on_floor_0_and_its_first_room_is_floor_1():
+    game = LiveGame(log=lambda message: None)
+    act2_map = {"state_type": "map", "run": {"act": 2, "floor": 17},
+                "map": {"next_options": [{"index": 0, "col": 3, "row": 0, "type": "Ancient"}]}}
+    assert game.to_payload(act2_map)["context"]["floor"] == 0
+    ancient = {"state_type": "event", "run": {"act": 2, "floor": 18}, "event": {"event_id": "DARV", "options": []}}
+    assert game.to_payload(ancient)["context"]["floor"] == 1

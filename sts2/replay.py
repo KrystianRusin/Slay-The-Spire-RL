@@ -4,6 +4,8 @@ The host plays the game's own code from a seed, so a run is the seed plus the
 commands sent to it, in order. A recording keeps both, and for every command:
 
   text    what it did, in words ("play Bash -> Jaw Worm", "pick Inflame")
+  refs    the names behind its indices (the card, the target, the option), so
+          another client that numbers things differently can find them again
   ok      whether the host carried it out (False: it refused, with an error)
   at      where the run was afterwards: screen, act, floor, HP, gold
   check   a short hash of the state the host answered with (see summary())
@@ -24,6 +26,11 @@ FORMAT = 1
 
 def _name(item):
     return (item or {}).get("name") or (item or {}).get("id") or "?"
+
+
+def _same(name, wanted):
+    """Names match ignoring upgrade marks: the mod writes an upgraded card as "Strike+"."""
+    return str(name).rstrip("+") == str(wanted).rstrip("+")
 
 
 def _names(items):
@@ -114,6 +121,111 @@ def describe(state, command):
     return name.replace("_", " ")
 
 
+def _alive(state):
+    return [e for e in state.get("enemies") or [] if (e.get("hp") or 0) > 0]
+
+
+def _target_ref(state, index):
+    """An enemy as (name, k): the k-th living enemy of that name, in order."""
+    alive = _alive(state)
+    enemy = next((e for e in alive if e.get("index") == index), None)
+    if enemy is None:
+        return None
+    same = [e for e in alive if _name(e) == _name(enemy)]
+    return [_name(enemy), same.index(enemy)]
+
+
+def refs(state, command):
+    """The names behind command's indices in state (see resolve)."""
+    name, args = command.get("action"), command.get("args") or {}
+
+    def by_index(items, index):
+        return next((i for i in items or [] if i.get("index") == index), None)
+
+    potions = (state.get("player") or {}).get("potions")
+    if name == "play_card":
+        return {"card": _name(by_index(state.get("hand"), args.get("card_index"))),
+                "target": _target_ref(state, args.get("target_index"))}
+    if name in ("use_potion", "discard_potion"):
+        return {"potion": _name(by_index(potions, args.get("potion_index"))),
+                "target": _target_ref(state, args.get("target_index"))}
+    if name in ("select_card_reward", "buy_card"):
+        return {"card": _name(by_index(state.get("cards"), args.get("card_index")))}
+    if name == "select_cards":
+        picked = [int(i) for i in str(args.get("indices", "")).split(",") if i != ""]
+        return {"cards": [_name(by_index(state.get("cards"), i)) for i in picked]}
+    if name == "choose_option":
+        option = by_index(state.get("options"), args.get("option_index")) or {}
+        return {"option": option.get("title") or option.get("option_id")}
+    if name == "buy_relic":
+        return {"relic": _name(by_index(state.get("relics"), args.get("relic_index")))}
+    if name == "buy_potion":
+        return {"potion": _name(by_index(state.get("potions"), args.get("potion_index")))}
+    return {}
+
+
+class Unresolved(Exception):
+    """A recorded command names something the state doesn't have."""
+
+
+def resolve(command, names, state):
+    """command with its indices renumbered for state, found by the names refs() kept.
+
+    An item still at its recorded index keeps it; otherwise the first match by
+    name is used. Commands without names (map nodes, end turn...) are unchanged.
+    """
+    if not names:
+        return command
+    name, args = command.get("action"), dict(command.get("args") or {})
+
+    def find(items, index, wanted, taken=()):
+        items = [i for i in items or [] if i.get("index") not in taken]
+        current = next((i for i in items if i.get("index") == index), None)
+        if current is not None and _same(_name(current), wanted):
+            return current["index"]
+        match = next((i for i in items if _same(_name(i), wanted)), None)
+        if match is None:
+            raise Unresolved(f"{name}: no {wanted!r} in {_names(items)}")
+        return match["index"]
+
+    def target(ref):
+        if not ref:
+            return
+        same = [e for e in _alive(state) if _same(_name(e), ref[0])]
+        if ref[1] >= len(same):
+            raise Unresolved(f"{name}: no target {ref[0]!r} #{ref[1] + 1} in {_names(_alive(state))}")
+        args["target_index"] = same[ref[1]]["index"]
+
+    if name == "play_card":
+        args["card_index"] = find(state.get("hand"), args.get("card_index"), names["card"])
+        target(names.get("target"))
+    elif name in ("use_potion", "discard_potion"):
+        args["potion_index"] = find((state.get("player") or {}).get("potions"), args.get("potion_index"),
+                                    names["potion"])
+        target(names.get("target"))
+    elif name in ("select_card_reward", "buy_card"):
+        args["card_index"] = find(state.get("cards"), args.get("card_index"), names["card"])
+    elif name == "select_cards":
+        picked = [int(i) for i in str(args.get("indices", "")).split(",") if i != ""]
+        chosen = []
+        for index, wanted in zip(picked, names["cards"]):
+            chosen.append(find(state.get("cards"), index, wanted, taken=chosen))
+        args["indices"] = ",".join(map(str, chosen))
+    elif name == "choose_option":
+        options = state.get("options") or []
+        current = next((o for o in options if o.get("index") == args.get("option_index")), {})
+        if names["option"] and (current.get("title") or current.get("option_id")) != names["option"]:
+            match = next((o for o in options if (o.get("title") or o.get("option_id")) == names["option"]), None)
+            if match is None:
+                raise Unresolved(f"choose_option: no {names['option']!r}")
+            args["option_index"] = match["index"]
+    elif name == "buy_relic":
+        args["relic_index"] = find(state.get("relics"), args.get("relic_index"), names["relic"])
+    elif name == "buy_potion":
+        args["potion_index"] = find(state.get("potions"), args.get("potion_index"), names["potion"])
+    return {**command, "args": args}
+
+
 class Recorder:
     """Builds a recording while a run is played: start() with the first state,
     sent() after every command the host answered."""
@@ -125,7 +237,7 @@ class Recorder:
     def sent(self, state, command, reply):
         """state: the state command was chosen in; reply: the host's answer."""
         ok = reply.get("type") != "error"
-        entry = {"send": command, "ok": ok, "text": describe(state, command)}
+        entry = {"send": command, "ok": ok, "text": describe(state, command), "refs": refs(state, command)}
         if ok:
             entry.update(at=where(reply), check=check(reply))
         else:

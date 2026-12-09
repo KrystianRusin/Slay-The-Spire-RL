@@ -279,3 +279,35 @@ treasure chests, Ancient dialogue, boss relic picks, the Crystal Sphere.
 
 Mods don't affect the headless build: it copies only the game's own DLLs, and
 the version pin checks release_info.json and sts2.dll, not mods/.
+
+### Replay a recorded run
+
+Training keeps each character's 5 best runs as recordings in
+`run/train/hall_of_fame/<Character>/` (the file name is its rank: won, act,
+floor, reward, seed). To watch one in the real game, go to the main menu (no
+run in progress: abandon it first) and run, with plain python3 on the desktop:
+
+```bash
+ls run/train/hall_of_fame/Defect/
+python3 replay_run.py watch run/train/hall_of_fame/Defect/<file>.json --delay 1
+```
+
+It starts a run as the recording's character on its seed, then makes each
+recorded decision once the game shows the screen it was made on. Before each
+one it checks the screen type, act, floor, HP and gold match the recording;
+the first time they don't, it stops and says what differed (`--keep-going`
+reports it and carries on). The ascension on the character select screen must
+match the recording's (0 for training runs).
+
+The mod built by `scripts/build_sts2mcp.sh` starts a seeded run the way the
+headless host does: the default acts (act 1 is always Overgrowth) and
+everything unlocked, whatever your save has unlocked. The run is otherwise a
+normal one: it shows in your run history.
+
+The same recording also replays on the headless host, which checks every
+answer exactly:
+
+```bash
+docker compose run --rm -v .:/opt/sts/app:ro -v ./run/train/hall_of_fame:/hof:ro sts2-random \
+  bash -c "cd /opt/sts/app && python3 replay_run.py play /hof/Defect/<file>.json"
+```
