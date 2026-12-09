@@ -83,7 +83,7 @@ def test_a_choice_not_among_its_options_is_rejected(stack, reporter):
 def test_the_learner_reports_its_training_numbers_after_a_round(stack, observation_space):
     stack.start_coordinator()
     learner_stats = StatsReporter(stack.address, "learner", send_every=NEVER)
-    config = TrainingConfig(n_steps=16, policy_layers=(32,), value_layers=(16,))
+    config = TrainingConfig(n_steps=16, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
     learner = stack.start_learner(config, stats=learner_stats)
     client = stack.client("actor-a")
     client.get_weights()

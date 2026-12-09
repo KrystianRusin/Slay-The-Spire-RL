@@ -165,6 +165,7 @@ message Weights {
 
 // Mirrors model/policy.py TrainingConfig.
 message PolicyConfig {
+  reserved 9, 10, 13, 14;
   int32 n_steps = 1;
   double gamma = 2;
   double gae_lambda = 3;
@@ -173,12 +174,8 @@ message PolicyConfig {
   double clip_range = 6;
   int32 n_epochs = 7;
   int32 batch_size = 8;
-  repeated int32 policy_layers = 9;
-  repeated int32 value_layers = 10;
   double reward_scale = 11;
   int32 embed_dim = 12;
-  int32 row_width_scale = 13;
-  string architecture = 14;
   int32 attention_width = 15;
   int32 attention_layers = 16;
   int32 attention_heads = 17;

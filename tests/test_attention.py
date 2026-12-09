@@ -10,7 +10,7 @@ from sts2.env import N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
 from tests.conftest import load_sts2
 from tests.rollouts import fill, make_buffer
 
-SMALL = TrainingConfig(n_steps=64, batch_size=32, architecture="attention", embed_dim=8, attention_width=32,
+SMALL = TrainingConfig(n_steps=64, batch_size=32, embed_dim=8, attention_width=32,
                        attention_layers=2, attention_heads=4)
 
 
@@ -103,11 +103,6 @@ def test_a_ppo_update_runs_and_moves_the_weights():
     stats = train(model, fill(make_buffer(model.observation_space, size=64)))
     assert stats.steps == 64
     assert any(not th.equal(a, b) for a, b in zip(before, model.policy.parameters()))
-
-
-def test_an_unknown_architecture_is_refused():
-    with pytest.raises(ValueError, match="mlp or attention"):
-        make_model(TrainingConfig(architecture="lstm"))
 
 
 def test_training_groups_fights_apart_from_map_and_shop_screens():

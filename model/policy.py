@@ -11,7 +11,6 @@ from sb3_contrib.ppo_mask import MaskablePPO
 
 from sts2.env import Sts2Env
 from sts2.attention import AttentionExtractor, AttentionPolicy
-from sts2.features import Sts2Extractor
 
 
 @dataclass(frozen=True)
@@ -45,27 +44,14 @@ class TrainingConfig:
     clip_range: float = 0.2
     n_epochs: int = 4
     batch_size: int = 512
-    # The network's size (~28M parameters). The weights only fit a network
-    # built with the same values. The game has hundreds of cards, relics and
-    # monsters, and what matters is how they combine, so most of the size is
-    # in understanding them:
-    #   embed_dim        numbers that describe each name (a card, a relic...)
-    #   row_width_scale  times each group's row width in sts2/env.py: how much
-    #                    the network keeps about each card in hand, enemy, option
-    #   policy/value_layers  hidden layers after that, which make the decision
-    #                    and estimate the value (each has its own)
-    embed_dim: int = 64
-    row_width_scale: int = 4
-    policy_layers: tuple = (1024, 1024, 512)
-    value_layers: tuple = (1024, 1024, 512)
-    # "mlp" (the above, sts2/features.py) or "attention" (sts2/attention.py:
-    # a transformer over every card, enemy, option..., then a head that scores
-    # each action from the tokens it involves). For attention, embed_dim is
-    # used, the row and layer sizes above are not; its own sizes:
+    # The network (sts2/attention.py): a transformer over every card, enemy,
+    # option..., then a head that scores each action from the tokens it
+    # involves. The weights only fit a network built with the same values.
+    #   embed_dim         numbers that describe each name (a card, a relic...)
     #   attention_width   size of each token
     #   attention_layers  rounds of every token looking at every other
     #   attention_heads   separate "questions" each token asks per round
-    architecture: str = "attention"
+    embed_dim: int = 64
     attention_width: int = 256
     attention_layers: int = 4
     attention_heads: int = 8
@@ -76,27 +62,16 @@ def make_model(config, env=None, device="cpu"):
 
     env only supplies the observation and action spaces; it is never stepped here.
     """
-    # One extractor for both heads in either: the value and the policy look at the same game.
-    if config.architecture == "attention":
-        policy = AttentionPolicy
-        policy_kwargs = {"net_arch": {"pi": [], "vf": []},  # no MLP: the heads read the tokens directly
-                         "features_extractor_class": AttentionExtractor,
-                         "features_extractor_kwargs": {"embed_dim": config.embed_dim,
-                                                       "width": config.attention_width,
-                                                       "layers": config.attention_layers,
-                                                       "heads": config.attention_heads},
-                         "share_features_extractor": True}
-    elif config.architecture == "mlp":
-        policy = "MultiInputPolicy"
-        policy_kwargs = {"net_arch": {"pi": list(config.policy_layers), "vf": list(config.value_layers)},
-                         "features_extractor_class": Sts2Extractor,
-                         "features_extractor_kwargs": {"embed_dim": config.embed_dim,
-                                                       "width_scale": config.row_width_scale},
-                         "share_features_extractor": True}
-    else:
-        raise ValueError(f"architecture must be mlp or attention, not {config.architecture!r}")
+    # One extractor for both heads: the value and the policy look at the same game.
+    policy_kwargs = {"net_arch": {"pi": [], "vf": []},  # the heads read the tokens directly
+                     "features_extractor_class": AttentionExtractor,
+                     "features_extractor_kwargs": {"embed_dim": config.embed_dim,
+                                                   "width": config.attention_width,
+                                                   "layers": config.attention_layers,
+                                                   "heads": config.attention_heads},
+                     "share_features_extractor": True}
     return MaskablePPO(
-        policy,
+        AttentionPolicy,
         env if env is not None else Sts2Env(),
         n_steps=config.n_steps,
         gamma=config.gamma,

@@ -88,7 +88,7 @@ def test_auto_picks_the_gpu_only_when_torch_sees_one(monkeypatch):
 
 
 def test_a_config_survives_the_round_trip_exactly():
-    config = TrainingConfig(n_steps=512, gamma=0.9, ent_coef=0.01, policy_layers=(128, 32),
+    config = TrainingConfig(n_steps=512, gamma=0.9, ent_coef=0.01, attention_layers=2,
                             reward_scale=0.05)
 
     message = pb.PolicyConfig.FromString(config_to_proto(config).SerializeToString())
@@ -99,7 +99,7 @@ def test_a_config_survives_the_round_trip_exactly():
 # The running system.
 
 # A config unlike the defaults, so the tests notice if an actor ignores what the learner sent.
-LEARNER_CONFIG = TrainingConfig(n_steps=256, gamma=0.9, policy_layers=(32,), value_layers=(16, 16))
+LEARNER_CONFIG = TrainingConfig(n_steps=256, gamma=0.9, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
 
 
 @pytest.fixture
@@ -132,9 +132,9 @@ def test_an_actor_builds_the_learners_network_from_the_config_it_was_sent(start)
 
     assert state_dict_digest(actor_model.policy.state_dict()) == state_dict_digest(learner.policy.state_dict())
     assert (actor_model.n_steps, actor_model.gamma) == (256, 0.9)
-    # a network built another way (here the MLP) can't take the learner's weights
+    # a network built with other sizes can't take the learner's weights
     with pytest.raises(RuntimeError):
-        make_model(TrainingConfig(architecture="mlp")).policy.load_state_dict(state_dict)
+        make_model(TrainingConfig(embed_dim=8, attention_width=64, attention_layers=1, attention_heads=2)).policy.load_state_dict(state_dict)
 
 
 def test_submitting_before_fetching_weights_is_an_error(start, rollout):

@@ -54,7 +54,7 @@ def chosen(monkeypatch):
 @pytest.fixture
 def actor():
     env = Sts2Env()
-    config = TrainingConfig(policy_layers=(16,), value_layers=(16,))
+    config = TrainingConfig(embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
     model = make_model(config, env=env)
     buffer = CustomRolloutBuffer(64, env.observation_space, env.action_space, device="cpu",
                                  gamma=model.gamma, gae_lambda=model.gae_lambda, n_envs=1)

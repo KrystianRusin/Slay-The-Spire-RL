@@ -106,10 +106,7 @@ def config_to_proto(config):
 
 
 def config_from_proto(message):
-    values = {field.name: getattr(message, field.name) for field in dataclasses.fields(TrainingConfig)}
-    values["policy_layers"] = tuple(values["policy_layers"])
-    values["value_layers"] = tuple(values["value_layers"])
-    return TrainingConfig(**values)
+    return TrainingConfig(**{field.name: getattr(message, field.name) for field in dataclasses.fields(TrainingConfig)})
 
 
 def state_dict_digest(state_dict):

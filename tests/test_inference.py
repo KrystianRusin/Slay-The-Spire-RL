@@ -22,9 +22,7 @@ from rpc.inference_client import RemotePolicy  # noqa: E402
 from sts2.env import N_ACTIONS, Sts2Env  # noqa: E402
 from tests.conftest import load_sts2, sts2_fixture_names  # noqa: E402
 
-MLP = TrainingConfig(n_steps=16, architecture="mlp", policy_layers=(32,), value_layers=(16,))
-ATTENTION = TrainingConfig(n_steps=16, architecture="attention", embed_dim=8, attention_width=32,
-                           attention_layers=2, attention_heads=4)
+CONFIG = TrainingConfig(n_steps=16, embed_dim=8, attention_width=32, attention_layers=2, attention_heads=4)
 
 
 def screens():
@@ -56,9 +54,8 @@ def local_answer(model, observation, mask, action):
     return log_prob, value
 
 
-@pytest.mark.parametrize("config", [MLP, ATTENTION], ids=["mlp", "attention"])
-def test_a_batch_answers_each_decision_as_the_actor_would_alone(config):
-    models, model = loaded(config)
+def test_a_batch_answers_each_decision_as_the_actor_would_alone():
+    models, model = loaded(CONFIG)
     batcher = Batcher(max_batch=64, gather_seconds=0.05)
     held = models.get("run-a", 1, timeout=0)
     slots = [(observation, mask, batcher.decide(held, observation, mask)) for observation, mask in screens()]
@@ -73,11 +70,11 @@ def test_a_batch_answers_each_decision_as_the_actor_would_alone(config):
 
 
 def test_requests_for_different_weights_are_run_with_their_own():
-    models, model_1 = loaded(MLP, version=1)
+    models, model_1 = loaded(CONFIG, version=1)
     held_1 = models.get("run-a", 1, 0)
     th.manual_seed(1)
-    model_2 = make_model(MLP)
-    models.add("run-a", 2, MLP, model_2.policy.state_dict())
+    model_2 = make_model(CONFIG)
+    models.add("run-a", 2, CONFIG, model_2.policy.state_dict())
     batcher = Batcher(gather_seconds=0.05)
     observation, mask = screens()[0]
     first = batcher.decide(held_1, observation, mask)
@@ -89,23 +86,23 @@ def test_requests_for_different_weights_are_run_with_their_own():
 
 
 def test_a_decision_waits_for_weights_not_loaded_yet():
-    models, model = loaded(MLP, version=1)
+    models, model = loaded(CONFIG, version=1)
     got = []
     waiter = threading.Thread(target=lambda: got.append(models.get("run-a", 2, timeout=10)))
     waiter.start()
     time.sleep(0.2)
     assert not got, "answered before v2 was loaded"
-    models.add("run-a", 2, MLP, model.policy.state_dict())
+    models.add("run-a", 2, CONFIG, model.policy.state_dict())
     waiter.join(timeout=5)
     assert got and got[0] is models.model
 
 
 def test_weights_older_than_the_newest_or_from_a_replaced_run_are_gone():
-    models, model = loaded(MLP, version=1)
-    models.add("run-a", 2, MLP, model.policy.state_dict())
+    models, model = loaded(CONFIG, version=1)
+    models.add("run-a", 2, CONFIG, model.policy.state_dict())
     with pytest.raises(WeightsGone):
         models.get("run-a", 1, timeout=0)
-    models.add("run-b", 0, MLP, model.policy.state_dict())
+    models.add("run-b", 0, CONFIG, model.policy.state_dict())
     with pytest.raises(WeightsGone):
         models.get("run-a", 3, timeout=0)
 
@@ -113,7 +110,7 @@ def test_weights_older_than_the_newest_or_from_a_replaced_run_are_gone():
 @pytest.fixture
 def service():
     """An inference service on a free port with v1 of run-a loaded: (address, models, model)."""
-    models, model = loaded(MLP, version=1)
+    models, model = loaded(CONFIG, version=1)
     batcher = Batcher(gather_seconds=0.001)
     threading.Thread(target=batcher.run_forever, daemon=True).start()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
@@ -145,7 +142,7 @@ def test_an_actor_gets_the_same_answers_through_the_service(service):
 
 def test_an_actor_on_weights_the_service_dropped_is_told_they_are_gone(service):
     address, models, model = service
-    models.add("run-a", 2, MLP, model.policy.state_dict())
+    models.add("run-a", 2, CONFIG, model.policy.state_dict())
     remote = RemotePolicy(address, Version("run-a", 1), N_ACTIONS)
     observation, mask = screens()[0]
     with pytest.raises(WeightsGone):
@@ -158,7 +155,7 @@ def test_an_actor_on_weights_the_service_dropped_is_told_they_are_gone(service):
 def test_an_actor_whose_weights_are_gone_drops_the_rollout_and_moves_on():
     env = Sts2Env()
     env.update_game_state(load_sts2(sts2_fixture_names()[0]))
-    model = make_model(MLP, env=env)
+    model = make_model(CONFIG, env=env)
 
     class GoneOnce(LocalPolicy):
         calls = 0
@@ -185,7 +182,7 @@ def test_an_actor_whose_weights_are_gone_drops_the_rollout_and_moves_on():
 def test_the_local_policy_decides_as_before():
     env = Sts2Env()
     env.update_game_state(load_sts2(sts2_fixture_names()[0]))
-    model = make_model(MLP, env=env)
+    model = make_model(CONFIG, env=env)
     obs_tensor = to_tensors(env.observe(), "cpu")
     mask = env.action_mask()
     th.manual_seed(5)
@@ -212,10 +209,10 @@ def test_the_service_follows_the_weights_the_learner_publishes():
     try:
         learner = learner_pb2_grpc.LearnerAPIStub(channel)
         th.manual_seed(0)
-        model = make_model(MLP)
+        model = make_model(CONFIG)
 
         def publish(version):
-            learner.PublishWeights(pb.Weights(version=version, run_id="run-a", config=config_to_proto(MLP),
+            learner.PublishWeights(pb.Weights(version=version, run_id="run-a", config=config_to_proto(CONFIG),
                                               state_dict=encode_state_dict(model.policy.state_dict())))
 
         models = Models(th.device("cpu"))

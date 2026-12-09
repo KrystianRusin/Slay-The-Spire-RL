@@ -22,7 +22,7 @@ from rpc.codec import (GRPC_OPTIONS, config_from_proto, config_to_proto,  # noqa
 from tests.rollouts import fill, make_buffer  # noqa: E402
 from tests.stack import COORDINATOR_BIN, LONG_POLL_SECONDS, Coordinator  # noqa: E402
 
-CONFIG = TrainingConfig(n_steps=16, policy_layers=(32,), value_layers=(16,))
+CONFIG = TrainingConfig(n_steps=16, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
 
 if not os.path.exists(COORDINATOR_BIN):
     pytest.skip(f"no coordinator binary at {COORDINATOR_BIN}", allow_module_level=True)

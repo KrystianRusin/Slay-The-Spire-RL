@@ -13,7 +13,7 @@ from model.policy import TrainingConfig, make_model  # noqa: E402
 from rpc.codec import rollout_from_proto, rollout_to_proto, state_dict_digest  # noqa: E402
 from tests.rollouts import play  # noqa: E402
 
-CONFIG = TrainingConfig(n_steps=128, policy_layers=(32,), value_layers=(16,))
+CONFIG = TrainingConfig(n_steps=128, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
 
 
 class Recorder:
@@ -156,7 +156,7 @@ def test_a_half_written_save_is_ignored_then_cleaned_up(tmp_path):
 
 def test_a_different_config_is_refused_and_named(tmp_path):
     train_one_round(LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path)), seed=0)
-    changed = TrainingConfig(n_steps=256, gamma=0.9, policy_layers=(32,), value_layers=(16,))
+    changed = TrainingConfig(n_steps=256, gamma=0.9, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
 
     with pytest.raises(checkpoint.ConfigMismatch, match="n_steps.*gamma"):
         LearnerService(changed, Recorder(), checkpoint_dir=str(tmp_path))
@@ -187,7 +187,7 @@ def test_every_hundredth_version_is_kept_for_good(tmp_path):
 
 def test_tuning_settings_can_change_on_resume_and_take_effect(tmp_path):
     train_one_round(LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path)), seed=0)
-    tuned = TrainingConfig(n_steps=128, policy_layers=(32,), value_layers=(16,),
+    tuned = TrainingConfig(n_steps=128, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2,
                            learning_rate=1e-5, ent_coef=0.001, target_kl=0.02)
 
     resumed = LearnerService(tuned, Recorder(), checkpoint_dir=str(tmp_path))
