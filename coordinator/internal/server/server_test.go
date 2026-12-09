@@ -92,6 +92,25 @@ func TestPublishSetsTheVersionAndEmptiesTheRound(t *testing.T) {
 	}
 }
 
+func TestVersionOnlyRepliesWithoutTheWeights(t *testing.T) {
+	actors, learner, _ := services(2)
+	publish(t, learner, 3)
+
+	w, err := actors.GetWeights(context.Background(), &stsv1.GetWeightsRequest{ActorId: "a", MinVersion: 3, VersionOnly: true})
+	if err != nil {
+		t.Fatalf("GetWeights: %v", err)
+	}
+	if w.Version != 3 || w.RunId != "run-a" || w.Config == nil || len(w.StateDict) != 0 {
+		t.Errorf("got version %d run %q config %v and %d weight bytes, want 3, run-a, a config and none",
+			w.Version, w.RunId, w.Config, len(w.StateDict))
+	}
+
+	full, _ := actors.GetWeights(context.Background(), &stsv1.GetWeightsRequest{ActorId: "a", MinVersion: 3})
+	if len(full.StateDict) == 0 {
+		t.Error("the version-only reply emptied the stored weights")
+	}
+}
+
 func TestAnAckIsCountedAndTimestamped(t *testing.T) {
 	_, learner, m := services(1)
 	before := testutil.ToFloat64(m.LastAck)

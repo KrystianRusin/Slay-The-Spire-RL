@@ -27,10 +27,13 @@ class ActorClient:
     Has the same put() as the experience queue run_environment expects, so the
     actor hands it finished rollouts without knowing they leave the process.
     Calls ride out the coordinator going away: they are retried until it is back.
+    With any_config, weights for a different network are accepted too (the
+    inference service builds a network per version).
     """
 
-    def __init__(self, coordinator_address, actor_id):
+    def __init__(self, coordinator_address, actor_id, any_config=False):
         self.actor_id = actor_id
+        self.any_config = any_config
         self._channel = grpc.insecure_channel(coordinator_address, options=GRPC_OPTIONS)
         self.stub = learner_pb2_grpc.ActorAPIStub(self._channel)
         self.version = None  # the weights last fetched: their version,
@@ -52,15 +55,16 @@ class ActorClient:
                 time.sleep(delay)
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
 
-    def get_weights(self, min_version=0):
+    def get_weights(self, min_version=0, version_only=False):
         """Fetch the policy, waiting until it is at least min_version.
 
         If a new training run has started since the last fetch, returns its
         weights straight away, whatever min_version was. Returns
-        (version, config, state_dict).
+        (version, config, state_dict); with version_only, state_dict is None.
         """
         while True:
-            request = pb.GetWeightsRequest(actor_id=self.actor_id, min_version=min_version, run_id=self.run_id)
+            request = pb.GetWeightsRequest(actor_id=self.actor_id, min_version=min_version, run_id=self.run_id,
+                                           version_only=version_only)
             reply = self._call(self.stub.GetWeights, request)
             if reply.HasField("config"):
                 break
@@ -68,11 +72,11 @@ class ActorClient:
         config = config_from_proto(reply.config)
         if self.run_id and reply.run_id != self.run_id:
             print(f"new training run ({self.run_id} -> {reply.run_id}), now on v{reply.version}", flush=True)
-        if self.config is not None and config != self.config:
+        if self.config is not None and config != self.config and not self.any_config:
             # This actor's network was built for the old config; the new weights won't fit.
             raise LearnerRestartedWithNewConfig(f"was {self.config}, now {config}")
         self.version, self.config, self.run_id = reply.version, config, reply.run_id
-        return reply.version, config, decode_state_dict(reply.state_dict)
+        return reply.version, config, None if version_only else decode_state_dict(reply.state_dict)
 
     def put(self, rollout):
         """Submit one finished rollout, tagged with the weights it was played with."""
@@ -86,14 +90,15 @@ class ActorClient:
         print(f"rollout submitted: {message.n_steps} steps, v{self.version}, {status}{note}", flush=True)
         return ack
 
-    def next_weights(self):
+    def next_weights(self, version_only=False):
         """The weights to play the next rollout with. Blocks until they exist.
 
         After an accepted rollout that's the next version, which the learner
         publishes once the round is complete. After a refused one, it's
         whatever is current. The config can't change underneath the actor, so
-        only the weights are returned.
+        only the weights are returned (None with version_only: only the
+        version moves on).
         """
         min_version = self.version + 1 if self.last_accepted else 0
-        _, _, state_dict = self.get_weights(min_version)
+        _, _, state_dict = self.get_weights(min_version, version_only)
         return state_dict

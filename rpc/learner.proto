@@ -1,7 +1,8 @@
 // The contract between actors, the learner and the coordinator.
 //
-// The coordinator serves all three services; actors and the learner only ever
-// call it, never each other. Generated code isn't committed: the images build it from this file.
+// The coordinator serves ActorAPI, LearnerAPI and StatsAPI; actors and the learner
+// only ever call it, never each other. InferenceAPI is served by the inference
+// service: actors that don't run the network themselves ask it for each decision. Generated code isn't committed: the images build it from this file.
 syntax = "proto3";
 
 package sts.v1;
@@ -25,6 +26,8 @@ message GetWeightsRequest {
   // The training run the actor last got weights from. If the learner has started
   // a new run since, the reply comes at once: min_version may never come.
   string run_id = 3;
+  // Reply with the version, run and config but no state_dict.
+  bool version_only = 4;
 }
 
 message SubmitAck {
@@ -86,6 +89,27 @@ message CurrentVersionRequest {}
 message WeightsVersion {
   int64 version = 1;
   string run_id = 2;  // empty if nothing has been published since the coordinator started
+}
+
+// ---------------------------------------------------------------- inference
+
+service InferenceAPI {
+  // One stream per actor, open while it plays: a request per decision, its reply in the same order.
+  rpc Decide(stream DecideRequest) returns (stream DecideReply);
+}
+
+message DecideRequest {
+  // The weights to decide with. The reply waits until the service holds them.
+  string run_id = 1;
+  int64 policy_version = 2;
+  map<string, Tensor> observation = 3;  // one decision: no batch dimension
+  Tensor action_mask = 4;
+}
+
+message DecideReply {
+  int64 action = 1;
+  double log_prob = 2;  // of action, under the masked distribution it was sampled from
+  double value = 3;
 }
 
 // ---------------------------------------------------------------- stats

@@ -59,6 +59,28 @@ def to_tensors(obs, device):
     return {key: th.as_tensor(value, dtype=th.float32).unsqueeze(0).to(device) for key, value in obs.items()}
 
 
+class WeightsGone(Exception):
+    """The weights this rollout is played with can no longer be used to decide."""
+
+
+class LocalPolicy:
+    """Decides with a network held in this process."""
+
+    def __init__(self, model):
+        self.model = model
+        self.device = model.device
+
+    def decide(self, obs_tensor, action_mask):
+        return act(self.model, obs_tensor, action_mask)
+
+    def value(self, obs_tensor):
+        with th.no_grad():
+            return self.model.policy.predict_values(obs_tensor)
+
+    def load(self, state_dict):
+        self.model.policy.load_state_dict(state_dict)
+
+
 class Actor:
     """Chooses actions for the current payload and records PPO steps.
 
@@ -70,13 +92,19 @@ class Actor:
     on_rollout_full() is called each time the buffer fills, after the returns
     are computed and before the next action is chosen, so it can hand the
     rollout off and swap in new weights.
+
+    policy decides (LocalPolicy, or rpc/inference_client.py RemotePolicy). If
+    it raises WeightsGone, the steps recorded so far are dropped and
+    on_weights_gone() moves the policy onto weights it can use; the rollout
+    starts again from this decision.
     """
 
-    def __init__(self, env, model, buffer, on_rollout_full, reward_scale=1.0):
+    def __init__(self, env, policy, buffer, on_rollout_full, reward_scale=1.0, on_weights_gone=None):
         self.env = env
-        self.model = model
+        self.policy = policy
         self.buffer = buffer
         self.on_rollout_full = on_rollout_full
+        self.on_weights_gone = on_weights_gone
         self.reward_scale = reward_scale
         self.candidate = None  # (obs_tensor, action, value, log_prob, mask)
         self.episode_reward = 0.0
@@ -89,10 +117,16 @@ class Actor:
 
     def decide(self):
         """Pick an action for the current payload. Returns (action, command); command None = no host needed."""
-        obs_tensor = to_tensors(self.env.observe(), self.model.device)
+        obs_tensor = to_tensors(self.env.observe(), self.policy.device)
         commands = self.env.commands()
         mask = self.env.action_mask()
-        action, value, log_prob = act(self.model, obs_tensor, mask)
+        try:
+            action, value, log_prob = self.policy.decide(obs_tensor, mask)
+        except WeightsGone as e:
+            print(f"dropping the {self.buffer.pos} steps of this rollout: {e}", flush=True)
+            self.buffer.reset()
+            self.on_weights_gone()
+            action, value, log_prob = self.policy.decide(obs_tensor, mask)
         self.candidate = (obs_tensor, action, value, log_prob, mask)
         return action, commands[action]
 
@@ -127,9 +161,7 @@ class Actor:
         self.buffer.add(obs_tensor, th.tensor(action, dtype=th.long), reward * self.reward_scale, done,
                         value, log_prob, mask)
         if len(self.buffer) >= self.buffer.buffer_size:
-            with th.no_grad():
-                next_obs = to_tensors(self.env.observe(), self.model.device)
-                last_value = self.model.policy.predict_values(next_obs)
+            last_value = self.policy.value(to_tensors(self.env.observe(), self.policy.device))
             self.buffer.compute_returns_and_advantage(last_values=last_value, dones=done)
             self.on_rollout_full()
 
@@ -225,7 +257,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
 
 def run_environment(env_id, experience_queue, config=None, initial_state_dict=None, next_weights=None,
                     make_host=None, ascension=0, episode_log=None, rng=None, stats=None, policy_version=None,
-                    hall_of_fame=None):
+                    hall_of_fame=None, policy=None, on_weights_gone=None):
     """Play runs forever, filling rollouts and handing them to experience_queue.
 
     config is the TrainingConfig to build the policy from (the learner's, sent
@@ -239,32 +271,39 @@ def run_environment(env_id, experience_queue, config=None, initial_state_dict=No
     weights being played, recorded with each run (the version playing when it
     ended: a run can span a weights change). hall_of_fame, if given, is a
     HallOfFame (sts2/hall_of_fame.py) offered each finished run's recording.
+    policy, if given, decides instead of a network built here (e.g. RemotePolicy,
+    which holds no weights: next_weights then returns None); on_weights_gone is
+    called when it can no longer decide with the rollout's weights (Actor).
     """
     config = config or TrainingConfig()
     rng = rng or random.Random()
     make_host = make_host or (lambda: Host(log_file=open(os.devnull, "w")))
     env = Sts2Env(gamma=config.gamma)  # the HP reward is discounted like the learner's returns
-    device = th.device("cuda" if th.cuda.is_available() else "cpu")
-    model = make_model(config, env=env, device=device)
-    if initial_state_dict is not None:
-        model.policy.load_state_dict(initial_state_dict)
+    if policy is None:
+        device = th.device("cuda" if th.cuda.is_available() else "cpu")
+        policy = LocalPolicy(make_model(config, env=env, device=device))
+        if initial_state_dict is not None:
+            policy.load(initial_state_dict)
 
     rollout_buffer = CustomRolloutBuffer(
         buffer_size=config.n_steps,
         observation_space=env.observation_space,
         action_space=env.action_space,
-        device=model.device,
-        gamma=model.gamma,
-        gae_lambda=model.gae_lambda,
+        device=policy.device,
+        gamma=config.gamma,
+        gae_lambda=config.gae_lambda,
         n_envs=1,
     )
 
     def on_rollout_full():
         hand_off_rollout(rollout_buffer, experience_queue)
         if next_weights is not None:
-            model.policy.load_state_dict(next_weights())
+            weights = next_weights()
+            if weights is not None:
+                policy.load(weights)
 
-    actor = Actor(env, model, rollout_buffer, on_rollout_full, reward_scale=config.reward_scale)
+    actor = Actor(env, policy, rollout_buffer, on_rollout_full, reward_scale=config.reward_scale,
+                  on_weights_gone=on_weights_gone)
 
     # Starting a host and its run takes about a second, as long as a short
     # run itself. So the next run's host is started on a background thread

@@ -35,6 +35,9 @@ func (a *ActorAPI) GetWeights(ctx context.Context, req *stsv1.GetWeightsRequest)
 		// The actor's call ended (it hung up, or its deadline passed) while waiting.
 		return nil, status.FromContextError(err).Err()
 	}
+	if ok && req.VersionOnly {
+		return &stsv1.Weights{Version: w.Version, RunId: w.RunId, Config: w.Config}, nil
+	}
 	if ok {
 		log.Printf("actor %s fetched weights v%d", req.ActorId, w.Version)
 	}

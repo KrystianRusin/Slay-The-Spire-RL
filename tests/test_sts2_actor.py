@@ -12,7 +12,7 @@ import pytest
 import torch as th
 
 from environment import run_env
-from environment.run_env import Actor, play_run
+from environment.run_env import Actor, LocalPolicy, play_run
 from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.policy import TrainingConfig, make_model
 from sts2.env import END_TURN, OPTION_BASE, SKIP, Sts2Env
@@ -58,7 +58,7 @@ def actor():
     model = make_model(config, env=env)
     buffer = CustomRolloutBuffer(64, env.observation_space, env.action_space, device="cpu",
                                  gamma=model.gamma, gae_lambda=model.gae_lambda, n_envs=1)
-    return Actor(env, model, buffer, lambda: None)
+    return Actor(env, LocalPolicy(model), buffer, lambda: None)
 
 
 def game_over(victory=False):

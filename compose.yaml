@@ -14,6 +14,9 @@
 #        tail -f run/sts2-actors/*/episodes.jsonl   # one folder per actor, named by its id
 #      Set the actor count with NUM_ACTORS, not --scale: a round is exactly
 #      NUM_ACTORS rollouts, and --scale doesn't tell the coordinator.
+#      With ACTOR_INFERENCE=server, actors hold no network and the inference
+#      service decides for all of them on the GPU (start it too):
+#        ACTOR_INFERENCE=server NUM_ACTORS=16 docker compose up --build inference learner actor
 #   4. Watch the trained policy play the real game (mod setup: docs/runbook.md):
 #        docker compose run --rm live
 #   5. The dashboard (Grafana, started with the actors): http://localhost:3000
@@ -99,6 +102,8 @@ services:
       STS2_INSTANCE_ROOT: /instances  # each container uses /instances/<its hostname>
       STS2_HALL_OF_FAME: /hall_of_fame  # each character's best runs, replayable (replay_run.py)
       COORDINATOR_ADDR: coordinator:50052  # compose gives each service a hostname = its name
+      ACTOR_INFERENCE: ${ACTOR_INFERENCE:-local}  # server: decisions come from the inference service
+      INFERENCE_ADDR: inference:50053
       STS2_ASCENSION: ${STS2_ASCENSION:-0}
       STS2_ALLOW_ANY_VERSION: ${STS2_ALLOW_ANY_VERSION:-0}
       # One game and one policy per container: keep torch to one thread so
@@ -139,6 +144,30 @@ services:
       LEARNER_CHECKPOINT_DIR: /learner/checkpoints
       LEARNER_N_STEPS: ${LEARNER_N_STEPS:-}         # shorter rollouts for quick test runs
       LEARNER_DEVICE: ${LEARNER_DEVICE:-auto}       # auto: the GPU if there is one, else the CPU
+
+  inference:
+    # Runs the policy for every actor started with ACTOR_INFERENCE=server, in
+    # batches on the GPU, with the coordinator's latest weights (rpc/inference.py).
+    <<: *sts2-runtime
+    image: sts2-learner:${STS2_TAG:-dev}   # the learner's image: the CUDA torch
+    build:
+      context: .
+      dockerfile: docker/sts2/Dockerfile
+      target: runtime
+      args:
+        TORCH_INDEX: cu128
+      additional_contexts:
+        coordinator: service:coordinator
+    entrypoint: ["python3", "/opt/sts/app/run_inference.py"]
+    devices:
+      - nvidia.com/gpu=all
+    restart: unless-stopped        # holds nothing: it reloads the current weights from the coordinator
+    depends_on:
+      - coordinator
+    environment:
+      COORDINATOR_ADDR: coordinator:50052
+      INFERENCE_PORT: "50053"
+      INFERENCE_DEVICE: ${INFERENCE_DEVICE:-auto}
 
   prometheus:
     # Scrapes the coordinator's /metrics every 5 s and keeps the history. Its

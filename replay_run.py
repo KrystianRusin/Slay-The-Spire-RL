@@ -42,7 +42,7 @@ CHECKED_AT_ACT_START = ("decision", "act", "gold")
 def record(args):
     import torch as th
 
-    from environment.run_env import Actor, play_run
+    from environment.run_env import Actor, LocalPolicy, play_run
     from model import checkpoint
     from model.custom_rollout_buffer import CustomRolloutBuffer
     from model.policy import TrainingConfig, make_model
@@ -63,7 +63,7 @@ def record(args):
     buffer = CustomRolloutBuffer(buffer_size=config.n_steps, observation_space=env.observation_space,
                                  action_space=env.action_space, device=model.device, gamma=model.gamma,
                                  gae_lambda=model.gae_lambda, n_envs=1)
-    actor = Actor(env, model, buffer, on_rollout_full=buffer.reset, reward_scale=config.reward_scale)
+    actor = Actor(env, LocalPolicy(model), buffer, on_rollout_full=buffer.reset, reward_scale=config.reward_scale)
     host = Host(log_file=open(os.devnull, "w"))
     try:
         result = play_run(actor, host, args.character, args.seed)
