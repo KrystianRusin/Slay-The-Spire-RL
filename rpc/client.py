@@ -1,4 +1,5 @@
 """The actor's side of learner.proto: weights come from the coordinator, and rollouts go back to it."""
+import threading
 import time
 
 import grpc
@@ -15,6 +16,7 @@ CALL_TIMEOUT = 60
 RETRY_CODES = (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
 RETRY_FIRST_SECONDS = 1
 RETRY_MAX_SECONDS = 10
+HEARTBEAT_SECONDS = 5  # the coordinator drops an actor from rounds after a lease (30 s) without one
 
 
 class LearnerRestartedWithNewConfig(Exception):
@@ -29,17 +31,28 @@ class ActorClient:
     Calls ride out the coordinator going away: they are retried until it is back.
     With any_config, weights for a different network are accepted too (the
     inference service builds a network per version).
+
+    A member (an actor) registers with the coordinator on its first fetch and
+    then heartbeats on a background thread, so rounds wait for it while it's
+    alive and go on without it once it stops. If the coordinator doesn't know
+    it any more (it restarted), the heartbeat registers it again.
     """
 
-    def __init__(self, coordinator_address, actor_id, any_config=False):
+    def __init__(self, coordinator_address, actor_id, any_config=False, member=True,
+                 heartbeat_seconds=HEARTBEAT_SECONDS):
         self.actor_id = actor_id
         self.any_config = any_config
+        self.member = member
+        self.heartbeat_seconds = heartbeat_seconds
+        self._heartbeats = None
+        self._stop = threading.Event()
         self._channel = grpc.insecure_channel(coordinator_address, options=GRPC_OPTIONS)
         self.stub = learner_pb2_grpc.ActorAPIStub(self._channel)
         self.version = None  # the weights last fetched: their version,
         self.run_id = ""  # their training run,
         self.config = None  # and the config they came with
         self.last_accepted = False  # whether the last submitted rollout was accepted
+        self.wait_for_next = False  # whether the last refusal said to play the next version
 
     def _call(self, method, request):
         """method(request), retried with backoff for as long as the coordinator can't answer."""
@@ -55,13 +68,43 @@ class ActorClient:
                 time.sleep(delay)
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
 
+    def register(self):
+        """Join the coordinator's rounds and start heartbeating. Returns the
+        version to play the first rollout with (0: nothing published yet)."""
+        reply = self._call(self.stub.Register, pb.RegisterRequest(actor_id=self.actor_id))
+        print(f"registered with the coordinator, first rollout with v{reply.first_version}", flush=True)
+        if self._heartbeats is None:
+            self._heartbeats = threading.Thread(target=self._heartbeat_loop, daemon=True)
+            self._heartbeats.start()
+        return reply.first_version
+
+    def _heartbeat_loop(self):
+        while not self._stop.wait(self.heartbeat_seconds):
+            try:
+                reply = self.stub.Heartbeat(pb.HeartbeatRequest(actor_id=self.actor_id), timeout=self.heartbeat_seconds)
+                if not reply.known:
+                    registration = self.stub.Register(pb.RegisterRequest(actor_id=self.actor_id),
+                                                      timeout=self.heartbeat_seconds)
+                    print(f"registered with the coordinator again, next rollout in v{registration.first_version}'s "
+                          f"round or later", flush=True)
+            except grpc.RpcError:
+                pass  # unreachable: the next heartbeat tries again
+
+    def close(self):
+        """Stop heartbeating: the coordinator drops this actor from rounds once its lease runs out."""
+        self._stop.set()
+
     def get_weights(self, min_version=0, version_only=False):
         """Fetch the policy, waiting until it is at least min_version.
 
         If a new training run has started since the last fetch, returns its
         weights straight away, whatever min_version was. Returns
         (version, config, state_dict); with version_only, state_dict is None.
+        A member's first call registers it, and waits for the version it was
+        told to start at.
         """
+        if self.member and self._heartbeats is None:
+            min_version = max(min_version, self.register())
         while True:
             request = pb.GetWeightsRequest(actor_id=self.actor_id, min_version=min_version, run_id=self.run_id,
                                            version_only=version_only)
@@ -85,6 +128,7 @@ class ActorClient:
         message = rollout_to_proto(rollout, self.actor_id, self.run_id, self.version)
         ack = self._call(self.stub.SubmitRollout, message)
         self.last_accepted = ack.accepted
+        self.wait_for_next = ack.wait_for_next
         status = "accepted" if ack.accepted else "REFUSED"
         note = f" ({ack.reason})" if ack.reason else ""
         print(f"rollout submitted: {message.n_steps} steps, v{self.version}, {status}{note}", flush=True)
@@ -94,11 +138,12 @@ class ActorClient:
         """The weights to play the next rollout with. Blocks until they exist.
 
         After an accepted rollout that's the next version, which the learner
-        publishes once the round is complete. After a refused one, it's
-        whatever is current. The config can't change underneath the actor, so
+        publishes once the round is complete; also after a refusal that says
+        the actor isn't in this round. After any other refusal, it's whatever
+        is current. The config can't change underneath the actor, so
         only the weights are returned (None with version_only: only the
         version moves on).
         """
-        min_version = self.version + 1 if self.last_accepted else 0
+        min_version = self.version + 1 if self.last_accepted or self.wait_for_next else 0
         _, _, state_dict = self.get_weights(min_version, version_only)
         return state_dict

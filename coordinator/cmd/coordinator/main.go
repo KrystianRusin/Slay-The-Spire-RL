@@ -8,7 +8,7 @@
 // It also serves Prometheus metrics over HTTP at /metrics (internal/metrics).
 //
 // Env: COORDINATOR_PORT [50052; 0 picks a free port], COORDINATOR_LONG_POLL_SECONDS [30],
-// COORDINATOR_ROUND_SIZE [1]: rollouts per round, one per actor,
+// COORDINATOR_LEASE_SECONDS [30]: how long an actor stays in rounds without a heartbeat,
 // COORDINATOR_ROUNDS_DIR [unset: in memory only]: where rounds are kept, so they survive a restart,
 // COORDINATOR_METRICS_PORT [9100; 0 picks a free port],
 // COORDINATOR_CHOICE_HALF_LIFE [20]: versions after which a reported pick counts half
@@ -58,10 +58,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("COORDINATOR_LONG_POLL_SECONDS: %v", err)
 	}
-	roundSize, err := strconv.Atoi(envOr("COORDINATOR_ROUND_SIZE", "1"))
-	if err != nil || roundSize < 1 {
-		log.Fatalf("COORDINATOR_ROUND_SIZE must be a positive number, got %q", os.Getenv("COORDINATOR_ROUND_SIZE"))
+	leaseSeconds, err := strconv.ParseFloat(envOr("COORDINATOR_LEASE_SECONDS", "30"), 64)
+	if err != nil || leaseSeconds <= 0 {
+		log.Fatalf("COORDINATOR_LEASE_SECONDS must be a positive number, got %q", os.Getenv("COORDINATOR_LEASE_SECONDS"))
 	}
+	lease := time.Duration(leaseSeconds * float64(time.Second))
 
 	metricsPort := envOr("COORDINATOR_METRICS_PORT", "9100")
 	halfLife, err := strconv.ParseFloat(envOr("COORDINATOR_CHOICE_HALF_LIFE", "20"), 64)
@@ -82,13 +83,15 @@ func main() {
 		log.Fatalf("listen on metrics port %s: %v", metricsPort, err)
 	}
 
-	roundStore := rounds.NewStore(roundSize)
+	roundStore := rounds.NewStore(lease, lease)
 	if dir := os.Getenv("COORDINATOR_ROUNDS_DIR"); dir != "" {
-		if roundStore, err = rounds.Open(roundSize, dir); err != nil {
+		if roundStore, err = rounds.Open(lease, lease, dir); err != nil {
 			log.Fatalf("open rounds in %s: %v", dir, err)
 		}
 	}
-	weightStore, stats := weights.NewStore(), metrics.New(roundSize)
+	// Expired leases are noticed within a second, so a round waits no longer than it must.
+	go roundStore.Run(context.Background(), time.Second)
+	weightStore, stats := weights.NewStore(), metrics.New(roundStore)
 	ranker := choices.New(halfLife)
 	stats.Registry.MustRegister(choices.Collector{Ranker: ranker})
 	// The rankings are refitted on their own goroutine, so a fit never holds up a call.
@@ -124,8 +127,8 @@ func main() {
 	}()
 
 	// The real port, so a test that asked for port 0 can read which one it got.
-	fmt.Printf("coordinator: listening on port %d, metrics on port %d, %d rollouts per round\n",
-		listener.Addr().(*net.TCPAddr).Port, metricsListener.Addr().(*net.TCPAddr).Port, roundSize)
+	fmt.Printf("coordinator: listening on port %d, metrics on port %d, actor lease %s\n",
+		listener.Addr().(*net.TCPAddr).Port, metricsListener.Addr().(*net.TCPAddr).Port, lease)
 	if err := grpcServer.Serve(listener); err != nil {
 		log.Fatalf("serve: %v", err)
 	}

@@ -20,7 +20,7 @@ from rpc import learner_pb2_grpc  # noqa: E402
 from rpc.codec import (GRPC_OPTIONS, config_from_proto, config_to_proto,  # noqa: E402
                        decode_state_dict, encode_state_dict, rollout_to_proto, state_dict_digest)
 from tests.rollouts import fill, make_buffer  # noqa: E402
-from tests.stack import COORDINATOR_BIN, LONG_POLL_SECONDS, Coordinator  # noqa: E402
+from tests.stack import COORDINATOR_BIN, LEASE_SECONDS, LONG_POLL_SECONDS, Coordinator  # noqa: E402
 
 CONFIG = TrainingConfig(n_steps=16, embed_dim=8, attention_width=32, attention_layers=1, attention_heads=2)
 
@@ -30,14 +30,18 @@ if not os.path.exists(COORDINATOR_BIN):
 
 @pytest.fixture
 def start():
-    """Starts coordinators on free ports: start(round_size) -> (Coordinator, actor stub, learner stub)."""
+    """Starts coordinators on free ports: start(*members) -> (Coordinator, actor stub, learner stub).
+    The members are registered, so rounds wait for them (actor-a and actor-b by default)."""
     started = []
 
-    def start(round_size=2):
-        running = Coordinator(round_size=round_size)
+    def start(*members):
+        running = Coordinator()
         channel = grpc.insecure_channel(running.address, options=GRPC_OPTIONS)
         started.append((running, channel))
-        return running, learner_pb2_grpc.ActorAPIStub(channel), learner_pb2_grpc.LearnerAPIStub(channel)
+        actors = learner_pb2_grpc.ActorAPIStub(channel)
+        for actor in members or ("actor-a", "actor-b"):
+            actors.Register(pb.RegisterRequest(actor_id=actor), wait_for_ready=True)
+        return running, actors, learner_pb2_grpc.LearnerAPIStub(channel)
 
     yield start
     for running, channel in started:
@@ -181,14 +185,14 @@ def test_a_rollout_without_action_masks_is_refused(coordinator, rollout):
     assert not ack.accepted and "action masks" in ack.reason
 
 
-def test_a_full_round_refuses_another_actor(start, rollout):
-    _, actors, learner = start(round_size=1)
+def test_an_actor_outside_the_round_is_refused_and_told_to_wait_for_the_next(start, rollout):
+    _, actors, learner = start("actor-a")
     learner.PublishWeights(weights(0, "run-a"))
-    assert actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 0)).accepted
+    time.sleep(LEASE_SECONDS)  # past the grace after starting, when anyone's rollout is taken
 
-    ack = actors.SubmitRollout(rollout_to_proto(rollout, "actor-b", "run-a", 0))
+    ack = actors.SubmitRollout(rollout_to_proto(rollout, "stranger", "run-a", 0))
 
-    assert not ack.accepted and "full" in ack.reason
+    assert not ack.accepted and "joins the next one" in ack.reason and ack.wait_for_next
 
 
 def test_the_same_actor_again_is_accepted_but_held_once(coordinator, rollout):
@@ -253,22 +257,23 @@ def test_more_than_one_learner_is_unimplemented(coordinator):
 # Metrics.
 
 def test_metrics_count_rollouts_and_rounds(start, rollout):
-    running, actors, learner = start(round_size=1)
+    running, actors, learner = start("actor-a")
+    assert running.metrics()["coordinator_live_actors"] == 1
     learner.PublishWeights(weights(4, "run-a"))
     actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 3))  # stale
     actors.SubmitRollout(rollout_to_proto(rollout, "actor-a", "run-a", 4))  # fills the round
     stream(learner, version=4)
+    assert running.metrics()["coordinator_round_size"] == 1
     learner.AckRound(pb.AckRoundRequest(run_id="run-a", policy_version=4))
 
     metrics = running.metrics()
 
     assert metrics['coordinator_rollouts_total{result="accepted"}'] == 1
     assert metrics['coordinator_rollouts_total{result="refused_stale"}'] == 1
-    assert metrics['coordinator_rollouts_total{result="refused_full"}'] == 0
+    assert metrics['coordinator_rollouts_total{result="refused_not_member"}'] == 0
     assert metrics["coordinator_rounds_completed_total"] == 1
     assert metrics["coordinator_rounds_acked_total"] == 1
     assert metrics["coordinator_weights_version"] == 4
-    assert metrics["coordinator_round_size"] == 1
 
 
 def test_it_stops_cleanly_on_sigterm(coordinator):

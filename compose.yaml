@@ -12,8 +12,9 @@
 #      coordinator for you):
 #        NUM_ACTORS=16 docker compose up --build learner actor
 #        tail -f run/sts2-actors/*/episodes.jsonl   # one folder per actor, named by its id
-#      Set the actor count with NUM_ACTORS, not --scale: a round is exactly
-#      NUM_ACTORS rollouts, and --scale doesn't tell the coordinator.
+#      Actors register with the coordinator, and a round is one rollout from
+#      every live actor, so the count can change while it runs:
+#        docker compose up -d --scale actor=20 --no-recreate actor
 #      With ACTOR_INFERENCE=server, actors hold no network and the inference
 #      service decides for all of them on the GPU (start it too):
 #        ACTOR_INFERENCE=server NUM_ACTORS=16 docker compose up --build inference learner actor
@@ -63,7 +64,7 @@ services:
     environment:
       COORDINATOR_PORT: "50052"
       COORDINATOR_METRICS_PORT: "9100"           # /metrics, scraped by prometheus
-      COORDINATOR_ROUND_SIZE: ${NUM_ACTORS:-1}  # rollouts per training round: one per actor
+      COORDINATOR_LEASE_SECONDS: "30"  # an actor silent this long is dropped from the round
       COORDINATOR_ROUNDS_DIR: /rounds
 
   sts2-build:

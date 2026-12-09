@@ -12,10 +12,33 @@ option go_package = "sts/coordinator/gen/stsv1;stsv1";
 // ---------------------------------------------------------------- actors
 
 service ActorAPI {
+  // Join: the actor is live for one lease. Rounds wait only for live actors.
+  rpc Register(RegisterRequest) returns (Registration);
+  // Renew the lease; send every few seconds. known=false: register again.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatReply);
   // The current weights, or with min_version set, wait for that version (a long poll).
   rpc GetWeights(GetWeightsRequest) returns (Weights);
   // One finished rollout. Accepted means the coordinator holds it for the learner.
   rpc SubmitRollout(Rollout) returns (SubmitAck);
+}
+
+message RegisterRequest {
+  string actor_id = 1;
+}
+
+message Registration {
+  // Play the first rollout with this version: the open round's, or the next
+  // one if the actor joined too late for it. 0: nothing published yet.
+  int64 first_version = 1;
+  double lease_seconds = 2;
+}
+
+message HeartbeatRequest {
+  string actor_id = 1;
+}
+
+message HeartbeatReply {
+  bool known = 1;
 }
 
 message GetWeightsRequest {
@@ -33,6 +56,7 @@ message GetWeightsRequest {
 message SubmitAck {
   bool accepted = 1;
   string reason = 2;  // why not, or a note (e.g. a repeat of a rollout already held)
+  bool wait_for_next = 3;  // not in this round: play the next version, not this one again
 }
 
 // ---------------------------------------------------------------- learner

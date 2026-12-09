@@ -34,7 +34,7 @@ def main():
     models = Models(th.device(device))
     batcher = Batcher(max_batch=int(os.environ.get("INFERENCE_MAX_BATCH", "64")),
                       gather_seconds=float(os.environ.get("INFERENCE_GATHER_MS", "2")) / 1000)
-    follower = WeightsFollower(ActorClient(os.environ["COORDINATOR_ADDR"], "inference", any_config=True), models)
+    follower = WeightsFollower(ActorClient(os.environ["COORDINATOR_ADDR"], "inference", any_config=True, member=False), models)
 
     threads = [threading.Thread(target=follower.run_forever, name="weights", daemon=True),
                threading.Thread(target=batcher.run_forever, name="gpu", daemon=True)]

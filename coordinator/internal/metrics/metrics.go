@@ -38,7 +38,7 @@ type Metrics struct {
 	Registry *prometheus.Registry
 
 	Rollouts         *prometheus.CounterVec // by result
-	RoundsCompleted  prometheus.Counter
+	RoundsCompleted  prometheus.CounterFunc
 	RoundsAcked      prometheus.Counter
 	RoundRollouts    prometheus.Gauge
 	WeightsVersion   prometheus.Gauge
@@ -51,19 +51,26 @@ type Metrics struct {
 	Stats *prometheus.CounterVec
 }
 
+// Membership is what the metrics read about actors and rounds: rounds.Store.
+type Membership interface {
+	Live() int
+	Dropped() int
+	Completed() int
+	RoundMembers() int
+}
+
 // New makes the coordinator's metrics, registered and ready to serve.
-// roundSize is the number of rollouts per round.
-func New(roundSize int) *Metrics {
+func New(members Membership) *Metrics {
 	m := &Metrics{
 		Registry: prometheus.NewRegistry(),
 		Rollouts: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "coordinator_rollouts_total",
 			Help: "Rollouts submitted by actors, by what happened to them.",
 		}, []string{"result"}),
-		RoundsCompleted: prometheus.NewCounter(prometheus.CounterOpts{
+		RoundsCompleted: prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "coordinator_rounds_completed_total",
-			Help: "Rounds that got their last rollout.",
-		}),
+			Help: "Rounds that got a rollout from every member still live.",
+		}, func() float64 { return float64(members.Completed()) }),
 		RoundsAcked: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "coordinator_rounds_acked_total",
 			Help: "Rounds the learner has trained on, checkpointed and acked.",
@@ -92,23 +99,31 @@ func New(roundSize int) *Metrics {
 	m.Reported = newReported(m.Registry)
 	m.Stats.WithLabelValues("accepted")
 	m.Stats.WithLabelValues("rejected")
-	roundSizeGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+	roundSizeGauge := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "coordinator_round_size",
-		Help: "Rollouts per round: one per actor.",
-	})
-	roundSizeGauge.Set(float64(roundSize))
+		Help: "Actors in the round in progress: rollouts it waits for.",
+	}, func() float64 { return float64(members.RoundMembers()) })
+	liveActors := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "coordinator_live_actors",
+		Help: "Actors with a live lease (registered and heartbeating).",
+	}, func() float64 { return float64(members.Live()) })
+	droppedActors := prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: "coordinator_actors_dropped_total",
+		Help: "Round members dropped because their lease ran out before they submitted.",
+	}, func() float64 { return float64(members.Dropped()) })
 	// "Time since the last ack" counts from the start until there is one.
 	m.LastAck.SetToCurrentTime()
 
 	// Every result appears at 0 from the start, so a graph of refusals shows a
 	// flat line rather than nothing until the first one.
 	for _, result := range []string{ResultAccepted, ResultRepeat, ResultNoWeights,
-		Refused(rounds.RefusedStale), Refused(rounds.RefusedFull), Refused(rounds.RefusedNoMasks)} {
+		Refused(rounds.RefusedStale), Refused(rounds.RefusedNotMember), Refused(rounds.RefusedDropped),
+		Refused(rounds.RefusedNoMasks)} {
 		m.Rollouts.WithLabelValues(result)
 	}
 
 	m.Registry.MustRegister(m.Rollouts, m.RoundsCompleted, m.RoundsAcked, m.RoundRollouts,
-		m.WeightsVersion, m.WeightsPublished, m.LastAck, roundSizeGauge, m.Stats,
+		m.WeightsVersion, m.WeightsPublished, m.LastAck, roundSizeGauge, liveActors, droppedActors, m.Stats,
 		// The Go runtime's own numbers (memory, goroutines) and the process's
 		// (CPU, start time), for free.
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))

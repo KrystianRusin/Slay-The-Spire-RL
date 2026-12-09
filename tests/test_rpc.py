@@ -104,9 +104,9 @@ LEARNER_CONFIG = TrainingConfig(n_steps=256, gamma=0.9, embed_dim=8, attention_w
 
 @pytest.fixture
 def start(stack):
-    """start(round_size) -> (learner, connect): a coordinator with that round size and a learner on it."""
-    def start(round_size=1):
-        stack.start_coordinator(round_size)
+    """start() -> (learner, connect): a coordinator and a learner on it. Rounds wait for every client connected."""
+    def start():
+        stack.start_coordinator()
         return stack.start_learner(LEARNER_CONFIG), stack.client
 
     return start
@@ -160,7 +160,7 @@ def test_a_full_round_trains_and_publishes_the_next_version(start, rollout):
 
 
 def test_the_learner_waits_for_every_actor_and_trains_on_all_their_steps(start, rollout):
-    learner, connect = start(round_size=2)
+    learner, connect = start()
     first, second = connect("actor-a"), connect("actor-b")
     first.get_weights()
     second.get_weights()
@@ -200,7 +200,7 @@ def test_the_learner_acks_each_round_after_training_on_it(start, stack, rollout)
 
 
 def test_a_rollout_the_network_cant_use_is_dropped_and_the_rest_trained_on(start, rollout, observation_space):
-    learner, connect = start(round_size=2)
+    learner, connect = start()
     good, bad = connect("actor-good"), connect("actor-bad")
     good.get_weights()
     bad.get_weights()
@@ -290,7 +290,7 @@ def test_an_actor_waits_for_the_version_its_rollout_goes_into(start, rollout):
 
 
 def test_waiting_outlasts_the_long_poll_by_asking_again(start, rollout):
-    learner, connect = start(round_size=2)
+    learner, connect = start()
     first, second = connect("actor-a"), connect("actor-b")
     first.get_weights()
     second.get_weights()

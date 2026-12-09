@@ -222,7 +222,7 @@ def test_the_service_follows_the_weights_the_learner_publishes():
                                               state_dict=encode_state_dict(model.policy.state_dict())))
 
         models = Models(th.device("cpu"))
-        follower = WeightsFollower(ActorClient(coordinator.address, "inference", any_config=True), models,
+        follower = WeightsFollower(ActorClient(coordinator.address, "inference", any_config=True, member=False), models,
                                    log=lambda message: None)
         publish(1)
         follower.follow_once()

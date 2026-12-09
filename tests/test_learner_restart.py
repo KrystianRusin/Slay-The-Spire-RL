@@ -50,7 +50,7 @@ def in_background(function):
 # The learner restarting.
 
 def test_a_learner_that_dies_mid_round_gets_the_whole_round_again(stack, rollout, tmp_path):
-    stack.start_coordinator(round_size=2)
+    stack.start_coordinator()
     first = stack.start_learner(CONFIG, checkpoint_dir=str(tmp_path))
     a, b = stack.client("actor-a"), stack.client("actor-b")
     a.get_weights()
@@ -73,7 +73,7 @@ def test_a_learner_that_dies_mid_round_gets_the_whole_round_again(stack, rollout
 
 def test_a_learner_that_dies_after_its_checkpoint_doesnt_train_the_round_twice(stack, rollout, tmp_path,
                                                                                 monkeypatch):
-    stack.start_coordinator(round_size=1)
+    stack.start_coordinator()
     first = stack.start_learner(CONFIG, checkpoint_dir=str(tmp_path))
     monkeypatch.setattr(first.rounds, "ack", lambda *args: None)  # it dies before acking v0's round
     client = stack.client("actor-a")
@@ -94,10 +94,11 @@ def test_a_learner_that_dies_after_its_checkpoint_doesnt_train_the_round_twice(s
 
 
 def test_a_fresh_start_releases_actors_waiting_on_the_old_run(stack, rollout):
-    stack.start_coordinator(round_size=2)  # one rollout is in, the round never completes
+    stack.start_coordinator()
     first = stack.start_learner(CONFIG)  # no checkpoints: a restart is a new run
-    client = stack.client("actor-a")
+    client, other = stack.client("actor-a"), stack.client("actor-b")
     client.get_weights()
+    other.get_weights()  # in the round but never submits: the round never completes
     assert client.put(rollout).accepted
     waiting = in_background(client.next_weights)  # for v1 of a run that's about to end
     time.sleep(0.3)
@@ -175,7 +176,7 @@ def test_a_learner_whose_stream_breaks_asks_for_the_round_again(stack, rollout):
 
 
 def test_an_actor_waiting_through_a_coordinator_restart_gets_the_next_version(stack, rollout):
-    stack.start_coordinator(round_size=2)
+    stack.start_coordinator()
     learner = stack.start_learner(CONFIG)
     first, second = stack.client("actor-a"), stack.client("actor-b")
     first.get_weights()

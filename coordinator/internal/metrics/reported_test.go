@@ -9,6 +9,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
+// noMembers stands in for the round store: these tests are about what actors report.
+type noMembers struct{}
+
+func (noMembers) Live() int         { return 0 }
+func (noMembers) Dropped() int      { return 0 }
+func (noMembers) Completed() int    { return 0 }
+func (noMembers) RoundMembers() int { return 0 }
+
 func mustAdd(t *testing.T, r *Reported, name string, labels map[string]string, value float64) {
 	t.Helper()
 	if err := r.Add(name, labels, value); err != nil {
@@ -24,7 +32,7 @@ func rejected(t *testing.T, err error, want string) {
 }
 
 func TestReportedCountersAddUp(t *testing.T) {
-	m := New(1)
+	m := New(noMembers{})
 	defect := map[string]string{"character": "Defect"}
 	mustAdd(t, m.Reported, "episodes_total", defect, 2)
 	mustAdd(t, m.Reported, "episodes_total", defect, 3)
@@ -42,7 +50,7 @@ episodes_total{character="Silent"} 1
 }
 
 func TestReportedGaugesKeepTheLastValue(t *testing.T) {
-	m := New(1)
+	m := New(noMembers{})
 	for _, loss := range []float64{0.5, 0.25} {
 		if err := m.Reported.Set("learner_value_loss", nil, loss); err != nil {
 			t.Fatal(err)
@@ -60,7 +68,7 @@ learner_value_loss 0.25
 }
 
 func TestAReportedNameKeepsItsKindAndLabels(t *testing.T) {
-	m := New(1)
+	m := New(noMembers{})
 	mustAdd(t, m.Reported, "episodes_total", map[string]string{"character": "Defect"}, 1)
 
 	rejected(t, m.Reported.Set("episodes_total", map[string]string{"character": "Defect"}, 1), "is a counter, not a gauge")
@@ -69,7 +77,7 @@ func TestAReportedNameKeepsItsKindAndLabels(t *testing.T) {
 }
 
 func TestBadReportsAreRejected(t *testing.T) {
-	r := New(1).Reported
+	r := New(noMembers{}).Reported
 
 	rejected(t, r.Add("episodes_total", nil, -1), "can't go down")
 	rejected(t, r.Add("episodes total", nil, 1), "isn't a valid metric name")
@@ -80,7 +88,7 @@ func TestBadReportsAreRejected(t *testing.T) {
 }
 
 func TestTooManySeriesForOneNameAreRejected(t *testing.T) {
-	r := New(1).Reported
+	r := New(noMembers{}).Reported
 	for i := range MaxSeriesPerName {
 		mustAdd(t, r, "cards_total", map[string]string{"card": fmt.Sprint(i)}, 1)
 	}
@@ -90,7 +98,7 @@ func TestTooManySeriesForOneNameAreRejected(t *testing.T) {
 }
 
 func TestTooManyNamesAreRejected(t *testing.T) {
-	r := New(1).Reported
+	r := New(noMembers{}).Reported
 	for i := range MaxReportedNames {
 		mustAdd(t, r, fmt.Sprintf("name_%d_total", i), nil, 1)
 	}

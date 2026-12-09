@@ -44,6 +44,19 @@ func (a *ActorAPI) GetWeights(ctx context.Context, req *stsv1.GetWeightsRequest)
 	return w, nil
 }
 
+func (a *ActorAPI) Register(ctx context.Context, req *stsv1.RegisterRequest) (*stsv1.Registration, error) {
+	if req.ActorId == "" {
+		return nil, status.Error(codes.InvalidArgument, "actor_id is required")
+	}
+	first := a.Rounds.Register(req.ActorId)
+	log.Printf("actor %s registered, first rollout with v%d", req.ActorId, first)
+	return &stsv1.Registration{FirstVersion: first, LeaseSeconds: a.Rounds.Lease().Seconds()}, nil
+}
+
+func (a *ActorAPI) Heartbeat(ctx context.Context, req *stsv1.HeartbeatRequest) (*stsv1.HeartbeatReply, error) {
+	return &stsv1.HeartbeatReply{Known: a.Rounds.Heartbeat(req.ActorId)}, nil
+}
+
 func (a *ActorAPI) SubmitRollout(ctx context.Context, r *stsv1.Rollout) (*stsv1.SubmitAck, error) {
 	result, err := a.Rounds.Submit(r)
 	if errors.Is(err, rounds.ErrNoWeights) {
@@ -66,13 +79,9 @@ func (a *ActorAPI) SubmitRollout(ctx context.Context, r *stsv1.Rollout) (*stsv1.
 		a.Metrics.Rollouts.WithLabelValues(metrics.ResultAccepted).Inc()
 		a.Metrics.RoundRollouts.Set(float64(result.Held))
 		log.Printf("rollout from actor %s for v%d: %d steps, %.1f MB, round %d/%d",
-			r.ActorId, r.PolicyVersion, r.NSteps, float64(proto.Size(r))/1e6, result.Held, a.Rounds.Size())
-		if result.Complete {
-			a.Metrics.RoundsCompleted.Inc()
-			log.Printf("round for v%d complete", r.PolicyVersion)
-		}
+			r.ActorId, r.PolicyVersion, r.NSteps, float64(proto.Size(r))/1e6, result.Held, result.Members)
 	}
-	return &stsv1.SubmitAck{Accepted: result.Accepted, Reason: result.Reason}, nil
+	return &stsv1.SubmitAck{Accepted: result.Accepted, Reason: result.Reason, WaitForNext: result.WaitForNext}, nil
 }
 
 type LearnerAPI struct {

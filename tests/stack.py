@@ -22,17 +22,19 @@ from run_learner import Learner
 COORDINATOR_BIN = os.environ.get("COORDINATOR_BIN", "/opt/sts/bin/coordinator")
 LONG_POLL_SECONDS = 0.5  # the coordinator's, so tests that wait one out stay quick
 HEARTBEAT_SECONDS = 0.1  # the learner's check that the coordinator still holds its weights
+LEASE_SECONDS = 2  # the coordinator's: how long an actor stays in rounds without a heartbeat, and its grace after starting
+ACTOR_HEARTBEAT_SECONDS = 0.2
 WAIT_SECONDS = 30  # for things that should happen; only reached if they don't
 
 
 class Coordinator:
     """One run of the coordinator binary. port=0 picks a free port."""
 
-    def __init__(self, port=0, round_size=1, rounds_dir=None):
+    def __init__(self, port=0, rounds_dir=None, lease_seconds=LEASE_SECONDS):
         rounds = {"COORDINATOR_ROUNDS_DIR": rounds_dir} if rounds_dir else {}
         self.process = subprocess.Popen(
             [COORDINATOR_BIN], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            env={**os.environ, **rounds, "COORDINATOR_PORT": str(port), "COORDINATOR_ROUND_SIZE": str(round_size),
+            env={**os.environ, **rounds, "COORDINATOR_PORT": str(port), "COORDINATOR_LEASE_SECONDS": str(lease_seconds),
                  "COORDINATOR_LONG_POLL_SECONDS": str(LONG_POLL_SECONDS),
                  "COORDINATOR_METRICS_PORT": "0",  # a free port, so tests can run several at once
                  "COORDINATOR_CHOICE_FIT_SECONDS": "0.1"})  # rankings refitted quickly for tests
@@ -101,14 +103,13 @@ class Stack:
     def __init__(self):
         self.coordinator = None
         self._port = 0
-        self._round_size = 1
         self._learners = []
+        self._clients = []
         self._rounds_dir = tempfile.TemporaryDirectory()
 
-    def start_coordinator(self, round_size=None):
-        """Start the coordinator, on the same port, round size and rounds folder as the last one if there was one."""
-        self._round_size = round_size or self._round_size
-        self.coordinator = Coordinator(self._port, self._round_size, self._rounds_dir.name)
+    def start_coordinator(self):
+        """Start the coordinator, on the same port and rounds folder as the last one if there was one."""
+        self.coordinator = Coordinator(self._port, self._rounds_dir.name)
         self._port = self.coordinator.port
         return self.coordinator
 
@@ -138,9 +139,14 @@ class Stack:
         running.thread.join(timeout=WAIT_SECONDS)
 
     def client(self, actor_id):
-        return ActorClient(self.address, actor_id)
+        """An actor's client. Its first get_weights() registers it, so rounds wait for it until close()."""
+        client = ActorClient(self.address, actor_id, heartbeat_seconds=ACTOR_HEARTBEAT_SECONDS)
+        self._clients.append(client)
+        return client
 
     def close(self):
+        for client in self._clients:
+            client.close()
         for running in list(self._learners):
             self.stop_learner(running)
         if self.coordinator is not None:

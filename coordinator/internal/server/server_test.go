@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"sts/coordinator/gen/stsv1"
 	"sts/coordinator/internal/choices"
@@ -19,8 +21,12 @@ import (
 )
 
 // The two services sharing one set of stores and metrics, as main wires them.
-func services(roundSize int) (*ActorAPI, *LearnerAPI, *metrics.Metrics) {
-	w, r, m := weights.NewStore(), rounds.NewStore(roundSize), metrics.New(roundSize)
+func services(actors ...string) (*ActorAPI, *LearnerAPI, *metrics.Metrics) {
+	w, r := weights.NewStore(), rounds.NewStore(time.Hour, 0)
+	m := metrics.New(r)
+	for _, actor := range actors {
+		r.Register(actor)
+	}
 	return &ActorAPI{Weights: w, Rounds: r, Metrics: m, LongPoll: time.Second},
 		&LearnerAPI{Weights: w, Rounds: r, Metrics: m, Choices: choices.New(20)}, m
 }
@@ -44,22 +50,22 @@ func rollouts(m *metrics.Metrics, result string) float64 {
 }
 
 func TestRolloutsAreCountedByWhatHappenedToThem(t *testing.T) {
-	actors, learner, m := services(2)
+	actors, learner, m := services("a", "b")
 
 	submit(actors, "a", 3) // before any weights
 	publish(t, learner, 3)
 	submit(actors, "a", 3)
 	submit(actors, "a", 3) // a retry: repeat
 	submit(actors, "b", 2) // stale
-	submit(actors, "b", 3) // completes the round of 2
-	submit(actors, "c", 3) // round full
+	submit(actors, "b", 3) // completes the round of its 2 members
+	submit(actors, "c", 3) // not a member
 
 	for result, want := range map[string]float64{
-		metrics.ResultNoWeights:              1,
-		metrics.ResultAccepted:               2,
-		metrics.ResultRepeat:                 1,
-		metrics.Refused(rounds.RefusedStale): 1,
-		metrics.Refused(rounds.RefusedFull):  1,
+		metrics.ResultNoWeights:                  1,
+		metrics.ResultAccepted:                   2,
+		metrics.ResultRepeat:                     1,
+		metrics.Refused(rounds.RefusedStale):     1,
+		metrics.Refused(rounds.RefusedNotMember): 1,
 	} {
 		if got := rollouts(m, result); got != want {
 			t.Errorf("rollouts %s = %v, want %v", result, got, want)
@@ -74,7 +80,7 @@ func TestRolloutsAreCountedByWhatHappenedToThem(t *testing.T) {
 }
 
 func TestPublishSetsTheVersionAndEmptiesTheRound(t *testing.T) {
-	actors, learner, m := services(2)
+	actors, learner, m := services("a", "b")
 	publish(t, learner, 3)
 	submit(actors, "a", 3)
 
@@ -92,8 +98,27 @@ func TestPublishSetsTheVersionAndEmptiesTheRound(t *testing.T) {
 	}
 }
 
+func TestRegisterSaysWhichVersionToPlayFirstAndHeartbeatsKnowTheActor(t *testing.T) {
+	actors, learner, _ := services()
+	publish(t, learner, 3)
+
+	registration, err := actors.Register(context.Background(), &stsv1.RegisterRequest{ActorId: "a"})
+	if err != nil || registration.FirstVersion != 3 || registration.LeaseSeconds != 3600 {
+		t.Fatalf("got %v (%v); want first version 3 and the lease", registration, err)
+	}
+	if _, err := actors.Register(context.Background(), &stsv1.RegisterRequest{}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("registering without an actor ID: got %v, want InvalidArgument", err)
+	}
+	for actor, want := range map[string]bool{"a": true, "stranger": false} {
+		reply, _ := actors.Heartbeat(context.Background(), &stsv1.HeartbeatRequest{ActorId: actor})
+		if reply.Known != want {
+			t.Errorf("heartbeat from %s: known=%v, want %v", actor, reply.Known, want)
+		}
+	}
+}
+
 func TestVersionOnlyRepliesWithoutTheWeights(t *testing.T) {
-	actors, learner, _ := services(2)
+	actors, learner, _ := services("a", "b")
 	publish(t, learner, 3)
 
 	w, err := actors.GetWeights(context.Background(), &stsv1.GetWeightsRequest{ActorId: "a", MinVersion: 3, VersionOnly: true})
@@ -112,7 +137,7 @@ func TestVersionOnlyRepliesWithoutTheWeights(t *testing.T) {
 }
 
 func TestAnAckIsCountedAndTimestamped(t *testing.T) {
-	_, learner, m := services(1)
+	_, learner, m := services("a")
 	before := testutil.ToFloat64(m.LastAck)
 	time.Sleep(10 * time.Millisecond)
 
@@ -127,7 +152,7 @@ func TestAnAckIsCountedAndTimestamped(t *testing.T) {
 }
 
 func TestMetricsAreServedOverHTTP(t *testing.T) {
-	actors, learner, m := services(1)
+	actors, learner, m := services("a")
 	publish(t, learner, 5)
 	submit(actors, "a", 5)
 
@@ -150,6 +175,8 @@ func TestMetricsAreServedOverHTTP(t *testing.T) {
 		`coordinator_rollouts_total{result="accepted"} 1`,
 		`coordinator_weights_version 5`,
 		`coordinator_round_size 1`,
+		`coordinator_live_actors 1`,
+		`coordinator_actors_dropped_total 0`,
 	} {
 		if !strings.Contains(string(body), line) {
 			t.Errorf("/metrics is missing %q", line)
@@ -158,7 +185,7 @@ func TestMetricsAreServedOverHTTP(t *testing.T) {
 }
 
 func TestAReportAppliesWhatItCanAndCountsTheRest(t *testing.T) {
-	_, _, m := services(1)
+	_, _, m := services("a")
 	stats := &StatsAPI{Metrics: m, Choices: choices.New(20)}
 
 	ack, err := stats.ReportStats(context.Background(), &stsv1.StatsReport{
