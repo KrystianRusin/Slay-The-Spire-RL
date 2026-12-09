@@ -17,7 +17,7 @@ from environment.run_env import Actor, LocalPolicy, WeightsGone, act, to_tensors
 from model.custom_rollout_buffer import CustomRolloutBuffer  # noqa: E402
 from model.policy import TrainingConfig, make_model  # noqa: E402
 from rpc import learner_pb2_grpc  # noqa: E402
-from rpc.inference import Batcher, InferenceService, Models  # noqa: E402
+from rpc.inference import Batcher, InferenceService, Models, unhealthy  # noqa: E402
 from rpc.inference_client import RemotePolicy  # noqa: E402
 from sts2.env import N_ACTIONS, Sts2Env  # noqa: E402
 from tests.conftest import load_sts2, sts2_fixture_names  # noqa: E402
@@ -107,16 +107,22 @@ def test_weights_older_than_the_newest_or_from_a_replaced_run_are_gone():
         models.get("run-a", 3, timeout=0)
 
 
-@pytest.fixture
-def service():
-    """An inference service on a free port with v1 of run-a loaded: (address, models, model)."""
-    models, model = loaded(CONFIG, version=1)
+def serve(models, port=0):
+    """Start an inference service for models on port (0: a free one). Returns (server, port)."""
     batcher = Batcher(gather_seconds=0.001)
     threading.Thread(target=batcher.run_forever, daemon=True).start()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     learner_pb2_grpc.add_InferenceAPIServicer_to_server(InferenceService(models, batcher, weights_timeout=1), server)
-    port = server.add_insecure_port("localhost:0")
+    port = server.add_insecure_port(f"localhost:{port}")
     server.start()
+    return server, port
+
+
+@pytest.fixture
+def service():
+    """An inference service on a free port with v1 of run-a loaded: (address, models, model)."""
+    models, model = loaded(CONFIG, version=1)
+    server, port = serve(models)
     yield f"localhost:{port}", models, model
     server.stop(0)
 
@@ -231,3 +237,86 @@ def test_the_service_follows_the_weights_the_learner_publishes():
     finally:
         channel.close()
         coordinator.kill()
+
+
+# Failures.
+
+def decide_in_background(remote):
+    observation, mask = screens()[0]
+    result = {}
+
+    def run():
+        try:
+            result["action"] = remote.decide(to_tensors(observation, "cpu"), mask)[0]
+        except Exception as e:  # noqa: BLE001 - handed to the test
+            result["error"] = e
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, result
+
+
+def test_an_actor_waits_through_the_service_restarting_and_gets_its_answer():
+    models, model = loaded(CONFIG, version=1)
+    server, port = serve(models)
+    remote = RemotePolicy(f"localhost:{port}", Version("run-a", 1), N_ACTIONS)
+    observation, mask = screens()[0]
+    remote.decide(to_tensors(observation, "cpu"), mask)
+
+    server.stop(0).wait()
+    thread, result = decide_in_background(remote)
+    time.sleep(1.5)
+    assert thread.is_alive(), f"answered while the service was down: {result}"
+
+    restarted, _ = serve(loaded(CONFIG, version=1)[0], port)
+    try:
+        thread.join(timeout=20)
+        assert "error" not in result, result.get("error")
+        assert mask[result["action"]]
+    finally:
+        restarted.stop(0)
+
+
+def test_an_actor_whose_version_the_restarted_service_no_longer_holds_is_told_they_are_gone():
+    models, model = loaded(CONFIG, version=1)
+    server, port = serve(models)
+    remote = RemotePolicy(f"localhost:{port}", Version("run-a", 1), N_ACTIONS)
+    observation, mask = screens()[0]
+    remote.decide(to_tensors(observation, "cpu"), mask)
+
+    server.stop(0).wait()
+    newer = Models(th.device("cpu"))
+    newer.add("run-a", 2, CONFIG, model.policy.state_dict())
+    restarted, _ = serve(newer, port)
+    try:
+        with pytest.raises(WeightsGone):
+            remote.decide(to_tensors(observation, "cpu"), mask)
+        remote.weights_client.version = 2
+        assert mask[remote.decide(to_tensors(observation, "cpu"), mask)[0]]
+    finally:
+        restarted.stop(0)
+
+
+def test_a_stopped_thread_or_a_stuck_batch_makes_the_service_unhealthy():
+    batcher = Batcher()
+    running = threading.Thread(target=threading.Event().wait, name="gpu", daemon=True)
+    running.start()
+    assert unhealthy([running], batcher, stuck_seconds=60) is None
+
+    batcher.busy_since = time.monotonic() - 61
+    assert "batch has been running" in unhealthy([running], batcher, stuck_seconds=60)
+
+    batcher.busy_since = None
+    stopped = threading.Thread(target=lambda: None, name="weights")
+    stopped.start()
+    stopped.join()
+    assert unhealthy([running, stopped], batcher, stuck_seconds=60) == "the weights thread has stopped"
+
+
+def test_a_batch_that_fails_still_leaves_the_batcher_idle_and_answers_with_the_error():
+    batcher = Batcher(gather_seconds=0)
+    slot = batcher.decide(object(), *screens()[0])
+    batcher.run_once()
+    assert batcher.busy_since is None
+    with pytest.raises(Exception):
+        slot.result(timeout=0)

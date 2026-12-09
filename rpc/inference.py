@@ -8,6 +8,10 @@ waiting on the queue, runs those for the same weights as one batch, and puts
 each row of the result in its request's slot, which wakes that stream's thread
 to send it back.
 
+If the GPU thread or the weights thread stops, or a batch gets stuck, the
+process exits (run_inference.py), so it is restarted and actors waiting on it
+reconnect instead of waiting forever.
+
 Weights come from the coordinator (WeightsFollower): it waits there for each
 new version and loads it in place of the last. A request for an older version
 is answered with WeightsGone: the coordinator only takes rollouts made with the
@@ -78,6 +82,7 @@ class Batcher:
         self.queue = queue.Queue()
         self.batches = 0
         self.decisions = 0
+        self.busy_since = None  # when the batch being run was taken off the queue
 
     def decide(self, model, observation, action_mask):
         """Queue one decision. Returns a Future of (action, log_prob, value)."""
@@ -92,7 +97,8 @@ class Batcher:
     def run_once(self):
         """Wait for a request, gather what else arrives in the next gather_seconds, run them."""
         waiting = [self.queue.get()]
-        deadline = time.monotonic() + self.gather_seconds
+        self.busy_since = time.monotonic()
+        deadline = self.busy_since + self.gather_seconds
         while len(waiting) < self.max_batch:
             try:
                 waiting.append(self.queue.get(timeout=max(deadline - time.monotonic(), 0)))
@@ -112,6 +118,7 @@ class Batcher:
                 slot.set_result(answer)
         self.batches += 1
         self.decisions += len(waiting)
+        self.busy_since = None
 
     @staticmethod
     def _run(model, requests):
@@ -125,6 +132,18 @@ class Batcher:
             log_probs = distribution.log_prob(actions)
             values = model.policy.predict_values(observations).flatten()
         return list(zip(actions.tolist(), log_probs.tolist(), values.tolist()))
+
+
+def unhealthy(threads, batcher, stuck_seconds):
+    """Why the service can no longer answer, or None if it can: one of its
+    threads has died, or a batch has been running for over stuck_seconds."""
+    for thread in threads:
+        if not thread.is_alive():
+            return f"the {thread.name} thread has stopped"
+    busy_since = batcher.busy_since
+    if busy_since is not None and time.monotonic() - busy_since > stuck_seconds:
+        return f"a batch has been running for {time.monotonic() - busy_since:.0f}s"
+    return None
 
 
 class InferenceService(learner_pb2_grpc.InferenceAPIServicer):
