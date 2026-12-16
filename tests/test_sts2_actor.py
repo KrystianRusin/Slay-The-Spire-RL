@@ -116,3 +116,18 @@ def test_rewards_are_scaled_into_the_buffer(actor, chosen):
     play_run(actor, host, "Ironclad", "seed")
     raw = actor.env.calculate_reward(shop, game_over(victory=True))
     assert actor.buffer.rewards[0] == pytest.approx(raw * 0.5)
+
+
+def test_a_run_whose_host_replies_take_too_long_is_cut_off(actor, chosen, monkeypatch):
+    monkeypatch.setattr(run_env, "MAX_RUN_HOST_SECONDS", 10.0)
+    clock = iter(float(t) for t in range(0, 1000, 3))
+    monkeypatch.setattr(run_env.time, "monotonic", lambda: next(clock))
+    combat = load_sts2("combat_play")
+    chosen += [END_TURN] * 10
+    host = ScriptedHost(combat, [combat] * 10)
+    result = play_run(actor, host, "Ironclad", "seed")
+    assert result["outcome"] == "cut_off"
+    assert result["cut_off_by"] == "host_time"
+    assert len(host.sent) == 4
+    assert result["host_seconds"] == 12.0
+    assert actor.buffer.dones[actor.buffer.pos - 1] == 1.0

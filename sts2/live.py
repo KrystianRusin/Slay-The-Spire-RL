@@ -29,6 +29,7 @@ URL = "http://127.0.0.1:15526/api/v1/singleplayer"
 COMBAT_STATES = {"monster", "elite", "boss"}
 ROOM_TYPES = {"monster": "Monster", "elite": "Elite", "boss": "Boss", "event": "Event", "shop": "Shop",
               "rest_site": "RestSite", "treasure": "Treasure", "map": "Map"}
+CHEST_POLLS = 10
 REST_IDS = {"rest": "HEAL", "heal": "HEAL", "smith": "SMITH"}
 
 
@@ -110,6 +111,7 @@ class LiveGame:
         self.picked = None      # character clicked on the character select screen
         self.seed = None        # the seed new runs start on (None: the game picks one)
         self.opened = set()     # (floor, reward index) of card rewards already opened on a rewards screen
+        self.chest = (None, 0, False)  # (floor, polls with no relic listed, relic claimed) in a treasure room
         self._last_wait = None  # the last reason printed for being idle
         self._noticed = set()   # one-off notices already printed
 
@@ -239,12 +241,18 @@ class LiveGame:
             self.post({"action": "proceed"})
             return True
         if kind == "treasure":
-            relics = (s.get("treasure") or {}).get("relics") or []
-            if relics:
+            treasure = s.get("treasure") or {}
+            relics = treasure.get("relics") or []
+            floor = (s.get("run") or {}).get("floor")
+            _, polls, claimed = self.chest if self.chest[0] == floor else (floor, 0, False)
+            if relics and not claimed:
+                self.log(f"  [treasure] claim {relics[0].get('name')}")
                 self.post({"action": "claim_treasure_relic", "index": relics[0]["index"]})
-            elif (s.get("treasure") or {}).get("can_proceed"):
+                self.chest = (floor, polls, True)
+            elif treasure.get("can_proceed") and (claimed or polls >= CHEST_POLLS):
                 self.post({"action": "proceed"})
             else:
+                self.chest = (floor, polls + 1, claimed)
                 time.sleep(0.3)
             return True
         if kind == "event" and (s.get("event") or {}).get("in_dialogue"):

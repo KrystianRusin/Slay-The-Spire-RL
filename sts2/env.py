@@ -463,7 +463,6 @@ class Sts2Env(gym.Env):
                             "use_potion", potion_index=slot, target_index=enemies[t - 1]["index"])
                 else:
                     legal[POTION_BASE + slot * TARGETS] = action("use_potion", potion_index=slot)
-                legal[DISCARD_BASE + slot] = action("discard_potion", potion_index=slot)
         elif decision == "card_select":
             high = min(state.get("max_select") or 1, len(self.options))
             low = state.get("min_select") or 0

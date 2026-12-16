@@ -29,6 +29,11 @@ from sts2.vocab import CHARACTERS
 # are far shorter (measured: 99.9% under ~750 decisions, the longest act 3 run
 # ~1,350), and every decision past that is spent going round a loop.
 MAX_RUN_STEPS = int(os.environ.get("STS2_MAX_RUN_STEPS", "1500"))
+# A run is also cut off once it has spent this long waiting for the host's
+# replies. Normal runs spend a few seconds; an engine stuck answering each
+# end_turn only after its 5 s wait would otherwise take hours to reach
+# MAX_RUN_STEPS. Time waiting for weights or the policy isn't counted.
+MAX_RUN_HOST_SECONDS = float(os.environ.get("STS2_MAX_RUN_HOST_SECONDS", "300"))
 # Refusals in a row on one payload before the run is abandoned as stuck.
 MAX_REFUSALS = 20
 
@@ -197,7 +202,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     refusals = 0
     outcome = "cut_off"
     result_extra = {}
-    while actor.episode_steps < MAX_RUN_STEPS:
+    host_seconds = 0.0
+    while actor.episode_steps < MAX_RUN_STEPS and host_seconds < MAX_RUN_HOST_SECONDS:
         climb.see(actor.env.state)
         if actor.env.is_done(actor.env.state):
             outcome = "victory" if actor.env.state.get("victory") else "defeat"
@@ -209,7 +215,9 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
             actor.internal()
             continue
         choice = card_reward_choice(actor.env.state, command)
+        sent_at = time.monotonic()
         reply = host.send(command)
+        host_seconds += time.monotonic() - sent_at
         recorder.sent(actor.env.state, command, reply)
         if reply.get("type") == "error":
             if reply.get("error_code") == "combat_turn_timeout" or refusals >= MAX_REFUSALS:
@@ -228,7 +236,8 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
         actor.cut_off()
         # Where it went round in circles: the last decisions, and the screen it was stuck on.
         stuck = actor.env.state or {}
-        result_extra = {"last_decisions": play.recent(), "stuck_on": {
+        result_extra = {"cut_off_by": "steps" if actor.episode_steps >= MAX_RUN_STEPS else "host_time",
+                        "last_decisions": play.recent(), "stuck_on": {
             "decision": stuck.get("decision"), "event_name": stuck.get("event_name"),
             "description": (stuck.get("description") or "")[:300],
             "options": [{"index": o.get("index"), "title": o.get("title"), "locked": o.get("is_locked"),
@@ -240,7 +249,7 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
     floor = state.get("floor") or (state.get("context") or {}).get("floor")
     result = {"character": character, "seed": seed, "outcome": outcome, "act": act_reached, "floor": floor,
               "steps": actor.episode_steps, "reward": round(actor.episode_reward, 2),
-              "seconds": round(time.monotonic() - started, 1),
+              "seconds": round(time.monotonic() - started, 1), "host_seconds": round(host_seconds, 1),
               "floors_climbed": climb.floors_climbed(), "boss_acts": sorted(climb.bosses),
               "play": play.result(), **result_extra}
     if dead_events:

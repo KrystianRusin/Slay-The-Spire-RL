@@ -9,7 +9,7 @@ import copy
 import numpy as np
 import pytest
 
-from sts2.env import (ACT_CLEARED, BOSS_ARRIVAL_HP, BOSS_DAMAGE_WEIGHT, CONFIRM, HP_WEIGHT, KILL_BONUS, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE,
+from sts2.env import (ACT_CLEARED, BOSS_ARRIVAL_HP, BOSS_DAMAGE_WEIGHT, CONFIRM, DISCARD_BASE, HP_WEIGHT, KILL_BONUS, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE, POTION_BASE,
                       RUN_WON, SKIP, TARGETS, Sts2Env)
 from sts2.vocab import VOCABS
 from tests.conftest import load_sts2, sts2_fixture_names
@@ -60,6 +60,15 @@ def test_combat_offers_each_playable_card_at_each_live_enemy_or_untargeted():
                                                "target_index": enemies[target]["index"]}
         else:
             assert slots == {PLAY_BASE + h * TARGETS}
+
+
+def test_potions_can_be_drunk_in_combat_but_not_discarded():
+    payload = copy.deepcopy(load_sts2("combat_play"))
+    payload["player"]["potions"] = [{"index": 0, "id": "FAIRY_IN_A_BOTTLE", "name": "Fairy in a Bottle",
+                                     "target_type": "Self"}]
+    commands = env_on(payload).commands()
+    assert commands[POTION_BASE]["action"] == "use_potion"
+    assert not [a for a in commands if DISCARD_BASE <= a < OPTION_BASE]
 
 
 def test_an_unplayable_card_is_not_offered():

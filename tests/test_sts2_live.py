@@ -4,7 +4,7 @@ policy's commands become the mod's actions."""
 import pytest
 
 from sts2.env import END_TURN, OPTION_BASE, PLAY_BASE, SKIP, TARGETS, Sts2Env
-from sts2.live import LiveGame
+from sts2.live import CHEST_POLLS, LiveGame
 
 PLAYER = {
     "character": "The Ironclad", "hp": 70, "max_hp": 80, "block": 0, "gold": 120,
@@ -171,6 +171,34 @@ def test_a_skipped_card_reward_is_not_opened_again():
 
     assert posted == [{"action": "claim_reward", "index": 0}, {"action": "proceed"},
                       {"action": "claim_reward", "index": 0}]
+
+
+def treasure_room(floor=7, **treasure):
+    return {"state_type": "treasure", "run": {"floor": floor}, "treasure": treasure}
+
+
+def test_a_chest_is_looted_before_leaving_the_treasure_room(monkeypatch):
+    monkeypatch.setattr("sts2.live.time.sleep", lambda seconds: None)
+    game = LiveGame(log=lambda message: None)
+    posted = []
+    game.post = lambda body: posted.append(body) or {"status": "ok"}
+    lantern = {"index": 0, "id": "LANTERN", "name": "Lantern"}
+
+    game.handle_automatically(treasure_room(message="Opening chest...", can_proceed=True), "Ironclad")
+    game.handle_automatically(treasure_room(relics=[lantern], can_proceed=True), "Ironclad")
+    game.handle_automatically(treasure_room(relics=[lantern], can_proceed=True), "Ironclad")
+
+    assert posted == [{"action": "claim_treasure_relic", "index": 0}, {"action": "proceed"}]
+
+
+def test_an_empty_chest_is_left_after_a_while(monkeypatch):
+    monkeypatch.setattr("sts2.live.time.sleep", lambda seconds: None)
+    game = LiveGame(log=lambda message: None)
+    posted = []
+    game.post = lambda body: posted.append(body) or {"status": "ok"}
+    for _ in range(CHEST_POLLS + 1):
+        game.handle_automatically(treasure_room(can_proceed=True), "Ironclad")
+    assert posted == [{"action": "proceed"}]
 
 
 def test_an_event_page_with_only_proceed_is_clicked_through():
