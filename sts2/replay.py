@@ -20,6 +20,7 @@ first one that doesn't is where the replay diverged, and replay() says which.
 """
 import hashlib
 import json
+import re
 
 FORMAT = 1
 
@@ -213,12 +214,17 @@ def resolve(command, names, state):
         args["indices"] = ",".join(map(str, chosen))
     elif name == "choose_option":
         options = state.get("options") or []
-        current = next((o for o in options if o.get("index") == args.get("option_index")), {})
-        if names["option"] and (current.get("title") or current.get("option_id")) != names["option"]:
-            match = next((o for o in options if (o.get("title") or o.get("option_id")) == names["option"]), None)
-            if match is None:
-                raise Unresolved(f"choose_option: no {names['option']!r}")
-            args["option_index"] = match["index"]
+        wanted = names["option"]
+        titles = {o.get("index"): o.get("title") or o.get("option_id") for o in options}
+        if wanted and titles.get(args.get("option_index")) != wanted:
+            match = [i for i, title in titles.items() if title == wanted][:1]
+            if not match and "{" in wanted:
+                # Hosts from before 2026-12-22 left variables unfilled ("Accept the {Relic}")
+                pattern = ".+".join(re.escape(part) for part in re.split(r"\{[^{}]*\}", wanted))
+                match = [i for i, title in titles.items() if title and re.fullmatch(pattern, title)]
+            if len(match) != 1:
+                raise Unresolved(f"choose_option: no {wanted!r} in {list(titles.values())}")
+            args["option_index"] = match[0]
     elif name == "buy_relic":
         args["relic_index"] = find(state.get("relics"), args.get("relic_index"), names["relic"])
     elif name == "buy_potion":

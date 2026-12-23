@@ -110,7 +110,9 @@ class LiveGame:
         self.translate = {}     # what the last payload's host-style indices mean to the mod
         self.picked = None      # character clicked on the character select screen
         self.seed = None        # the seed new runs start on (None: the game picks one)
-        self.opened = set()     # (floor, reward index) of card rewards already opened on a rewards screen
+        self.leave_rewards = ()  # reward types never claimed (a replay leaves what the headless host never gave)
+        self.rewards_floor = None  # floor of the last rewards screen seen
+        self.skipped = 0        # card rewards skipped there: they stay listed
         self.chest = (None, 0, False)  # (floor, polls with no relic listed, relic claimed) in a treasure room
         self._last_wait = None  # the last reason printed for being idle
         self._noticed = set()   # one-off notices already printed
@@ -222,19 +224,24 @@ class LiveGame:
             potions_full = len((s.get("player") or {}).get("potions") or []) >= \
                 (s.get("player") or {}).get("max_potion_slots", 3)
             floor = (s.get("run") or {}).get("floor")
+            if floor != self.rewards_floor:
+                self.rewards_floor, self.skipped = floor, 0
+            still_skipped = self.skipped
             for item in items:
                 if item.get("type") == "potion" and potions_full:
+                    continue
+                if item.get("type") in self.leave_rewards:
                     continue
                 # A card reward the policy skipped stays on the rewards screen
                 # in the real game (the headless host moves on). Opening it
                 # again would show the policy the same cards, which it skips
-                # again, forever: each card reward is opened once.
-                card = item.get("type") in ("card", "special_card")
-                if card and (floor, item.get("index")) in self.opened:
+                # again, forever. They're opened in order, so the skipped ones
+                # are the first still listed. Their index can't tell them apart:
+                # the mod renumbers what's left after every claim.
+                if item.get("type") == "card" and still_skipped:
+                    still_skipped -= 1
                     continue
                 if item.get("type") in ("gold", "potion", "relic", "card", "special_card", "card_removal"):
-                    if card:
-                        self.opened.add((floor, item.get("index")))
                     self.log(f"  [rewards] claim {item.get('type')}")
                     self.post({"action": "claim_reward", "index": item["index"]})
                     return True
@@ -446,6 +453,7 @@ class LiveGame:
         if name == "select_card_reward":
             return [{"action": "select_card_reward", "card_index": args["card_index"]}]
         if name == "skip_card_reward":
+            self.skipped += 1
             return [{"action": "skip_card_reward"}]
         if name == "select_cards":
             picks = [int(i) for i in str(args["indices"]).split(",") if i != ""]

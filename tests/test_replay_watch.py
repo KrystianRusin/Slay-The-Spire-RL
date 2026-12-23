@@ -67,6 +67,17 @@ def test_a_multi_card_selection_doesnt_pick_the_same_card_twice():
     assert resolve(command, names, moved)["args"]["indices"] == "1,2"
 
 
+def test_an_unfilled_option_title_matches_the_one_option_that_fits():
+    command = {"cmd": "action", "action": "choose_option", "args": {"option_index": 1}}
+    names = {"option": "Accept the {Relic}"}
+    options = [{"index": 0, "title": "Confront with Truth"}, {"index": 2, "title": "Accept the Forgotten Soul"}]
+    assert resolve(command, names, {"options": options})["args"] == {"option_index": 2}
+    with pytest.raises(Unresolved):
+        resolve(command, names, {"options": options[:1]})
+    with pytest.raises(Unresolved):   # two fit: don't guess
+        resolve(command, names, {"options": options + [{"index": 3, "title": "Accept the Anchor"}]})
+
+
 def test_an_event_option_is_found_by_its_title():
     recorded = {"options": [{"index": 0, "title": "Leave"}, {"index": 1, "title": "Fight"}]}
     command = {"action": "choose_option", "args": {"option_index": 1}}
@@ -93,13 +104,14 @@ class FakeGame(LiveGame):
         return {"status": "ok"}
 
 
-def watch(monkeypatch, tmp_path, screens, recording, keep_going=False):
+def watch(monkeypatch, tmp_path, screens, recording, keep_going=False, resume=False):
     monkeypatch.setattr("time.sleep", lambda seconds: None)
     (tmp_path / "r.json").write_text(json.dumps(recording))
     FakeGame.screens = screens
     games = []
     monkeypatch.setattr(replay_run, "LiveGame", lambda *a, **k: games.append(FakeGame()) or games[-1])
-    args = SimpleNamespace(recording=str(tmp_path / "r.json"), url="", delay=0, patience=1, keep_going=keep_going)
+    args = SimpleNamespace(recording=str(tmp_path / "r.json"), url="", delay=0, patience=1, keep_going=keep_going, resume=resume,
+                           old_host=False)
     replay_run.watch(args)
     return games[0].sent
 
@@ -194,3 +206,36 @@ def test_a_second_embark_while_the_run_loads_isnt_a_refused_seed():
     game.handle_automatically(screen, "Ironclad")
     game.post = lambda body: {"status": "error", "error": "Embark button not available — select a character first"}
     game.handle_automatically(screen, "Ironclad")
+
+
+def test_a_won_replay_goes_on_to_the_final_screen_and_stops_there(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+
+    def scene(*titles):
+        return {"state_type": "event", "event": {"options": [{"index": i, "title": t} for i, t in enumerate(titles)]}}
+
+    class Ending:
+        screens = [{"state_type": "rewards", "rewards": {"can_proceed": True}}, scene("Answer"), scene("Proceed"),
+                   {"state_type": "game_over"}]
+        sent = []
+
+        def state(self):
+            return self.screens[len(self.sent)]
+
+        def post(self, body):
+            self.sent.append(body)
+
+    game = Ending()
+    assert replay_run.finish(game)
+    assert [body["action"] for body in game.sent] == ["proceed", "choose_event_option", "choose_event_option"]
+
+
+def test_the_ending_never_picks_between_options(monkeypatch):
+    clock = iter(range(1000))
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    sent = []
+    options = [{"index": 0, "title": "A"}, {"index": 1, "title": "B"}]
+    game = SimpleNamespace(state=lambda: {"state_type": "event", "event": {"options": options}}, post=sent.append)
+    assert not replay_run.finish(game)
+    assert sent == []

@@ -104,6 +104,56 @@ def play(args):
     print(f"Replayed all {len(recording['commands'])} commands: every answer matched the recording.")
 
 
+def act_starts(recording):
+    """act -> how many floors were climbed before it, as LiveGame.act_start."""
+    last = {}
+    for entry in recording["commands"]:
+        at = entry.get("at") or {}
+        if at.get("act") and at.get("floor") is not None:
+            last[at["act"]] = max(last.get(at["act"], 0), at["floor"])
+    starts, total = {}, 0
+    for act in sorted(last):
+        starts[act] = total
+        total += last[act]
+    return starts
+
+
+def resume_step(recording, steps, seen):
+    """The first step made from where the game is (it saves on entering a room and after a fight)."""
+    before = [recording["start"]["at"]] + [entry["at"] for entry in steps[:-1]]
+    for step, at in enumerate(before):
+        if all(at.get(k) == seen.get(k) for k in CHECKED):
+            return step
+    return None
+
+
+def finish(game, read=2.5, hold=8, timeout=90):
+    """After the last boss: on to the game's final screen, and stay there.
+
+    The headless host ends a win when the boss dies. The real game goes on:
+    Proceed, then a scene with the Architect that offers one option at a time.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        s = game.state()
+        kind = s.get("state_type")
+        options = (s.get("event") or {}).get("options") or []
+        if kind == "game_over":
+            print("The run is over: on the final screen.", flush=True)
+            time.sleep(hold)
+            return True
+        if kind == "rewards" and (s.get("rewards") or {}).get("can_proceed"):
+            time.sleep(read)
+            game.post({"action": "proceed"})
+        elif kind == "event" and len(options) == 1:
+            time.sleep(read)   # long enough to read the line it answers
+            print(f"  [ending] {options[0].get('title')}", flush=True)
+            game.post({"action": "choose_event_option", "index": options[0]["index"]})
+        time.sleep(0.5)
+    print("Didn't reach the final screen; the game is left where it is.", flush=True)
+    return False
+
+
 def watch(args):
     with open(args.recording) as f:
         recording = json.load(f)
@@ -113,7 +163,12 @@ def watch(args):
           f"{recording.get('act')} floor {recording.get('floor')}, {len(steps)} decisions", flush=True)
     game = LiveGame(args.url, delay=args.delay)
     game.seed = recording["seed"]
+    # Before 2026-12-22 the headless host never gave these (the card a Thieving
+    # Hopper stole, a card removal): claiming one would change every later shuffle.
+    if args.old_host:
+        game.leave_rewards = ("special_card", "card_removal")
     expected, step, in_run, mismatch_since = recording["start"]["at"], 0, False, None
+    resuming = args.resume
 
     while step < len(steps):
         try:
@@ -123,7 +178,14 @@ def watch(args):
             time.sleep(3)
             continue
         kind = s.get("state_type")
-        if kind == "menu" and not in_run and "continue" in [str(o).lower() for o in s.get("options") or []]:
+        can_continue = kind == "menu" and not in_run and "continue" in [
+            str(o if isinstance(o, str) else o.get("name")).lower() for o in s.get("options") or []]
+        if can_continue and resuming:
+            print("  [menu] continue", flush=True)
+            game.post({"action": "menu_select", "option": "continue"})
+            time.sleep(2)
+            continue
+        if can_continue:
             sys.exit("A run is in progress in the game: abandon it (main menu > Continue > Abandon), then rerun.")
         if kind == "game_over" and in_run:
             sys.exit(f"The run ended at step {step + 1} of {len(steps)}, before the recording did.")
@@ -145,7 +207,18 @@ def watch(args):
                 sys.exit(f"The game started at ascension {ascension}, the recording at {recording.get('ascension', 0)}: "
                          "set it on the character select screen.")
 
+            if resuming:
+                # Mid-act, the game can't say which floor its act began on; the recording can.
+                game.act_start.update(act_starts(recording))
+                payload = game.to_payload(s)
+
         seen = where(payload)
+        if resuming:
+            step = resume_step(recording, steps, seen)
+            if step is None:
+                sys.exit(f"Nothing in the recording matches where the run in the game is: {seen}")
+            expected, resuming = steps[step - 1]["at"] if step else recording["start"]["at"], False
+            print(f"Resuming at step {step + 1}", flush=True)
         checked = CHECKED_AT_ACT_START if expected.get("floor") == 0 else CHECKED
         different = {k: (expected.get(k), seen.get(k)) for k in checked if expected.get(k) != seen.get(k)}
         if different:
@@ -180,6 +253,8 @@ def watch(args):
         game.wait_until_settled(s)
         expected, step = entry["at"], step + 1
     print(f"Replayed all {len(steps)} decisions in the game.", flush=True)
+    if recording.get("outcome") == "victory":
+        finish(game)
 
 
 def main():
@@ -199,6 +274,10 @@ def main():
     w.add_argument("--delay", type=float, default=0.5, help="seconds to pause after each action")
     w.add_argument("--patience", type=float, default=5.0,
                    help="seconds the game may differ from the recording, or refuse an action, before the replay stops")
+    w.add_argument("--old-host", action="store_true",
+                   help="for recordings from before 2026-12-22, when the headless host dropped some rewards")
+    w.add_argument("--resume", action="store_true",
+                   help="continue the unfinished run in the game (an earlier replay of this recording)")
     w.add_argument("--keep-going", action="store_true", help="report differences but carry on")
     args = parser.parse_args()
     {"record": record, "play": play, "watch": watch}[args.mode](args)

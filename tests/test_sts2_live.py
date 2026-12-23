@@ -165,12 +165,42 @@ def test_a_skipped_card_reward_is_not_opened_again():
 
     game.handle_automatically(rewards_screen("card"), "Ironclad")
     # The policy skipped the cards: back on the same rewards screen, the card is still listed.
+    game.to_requests({"action": "skip_card_reward"})
     game.handle_automatically(rewards_screen("card"), "Ironclad")
     # The next floor's card reward is opened as usual.
     game.handle_automatically(rewards_screen("card", floor=4), "Ironclad")
 
     assert posted == [{"action": "claim_reward", "index": 0}, {"action": "proceed"},
                       {"action": "claim_reward", "index": 0}]
+
+
+def test_a_card_reward_is_opened_after_another_reward_took_its_index():
+    # The Thieving Hopper returns the card it stole as a special_card; claiming it
+    # moves the card reward to index 0.
+    game = LiveGame(log=lambda message: None)
+    posted = []
+    game.post = lambda body: posted.append(body) or {"status": "ok"}
+
+    game.handle_automatically(rewards_screen("special_card", "card", "card"), "Defect")
+    game.handle_automatically(rewards_screen("card", "card"), "Defect")
+    # Picked from the first: the second takes its place, and is skipped.
+    game.handle_automatically(rewards_screen("card"), "Defect")
+    game.to_requests({"action": "skip_card_reward"})
+    game.handle_automatically(rewards_screen("card"), "Defect")
+
+    assert posted == [{"action": "claim_reward", "index": 0}] * 3 + [{"action": "proceed"}]
+
+
+def test_a_replay_leaves_the_stolen_card():
+    game = LiveGame(log=lambda message: None)
+    game.leave_rewards = ("special_card",)
+    posted = []
+    game.post = lambda body: posted.append(body) or {"status": "ok"}
+
+    game.handle_automatically(rewards_screen("special_card", "card"), "Defect")
+    game.handle_automatically(rewards_screen("special_card"), "Defect")  # picked from the card reward
+
+    assert posted == [{"action": "claim_reward", "index": 1}, {"action": "proceed"}]
 
 
 def treasure_room(floor=7, **treasure):

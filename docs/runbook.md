@@ -299,6 +299,16 @@ the first time they don't, it stops and says what differed (`--keep-going`
 reports it and carries on). The ascension on the character select screen must
 match the recording's (0 for training runs).
 
+If it stops partway, `--resume` carries on from the run saved in the game. Add
+`--old-host` for recordings made before 2026-12-22: the headless game didn't
+give stolen cards back or offer card removals then, so the replay leaves those
+rewards. Old recordings can still differ at a shop, where potion prices weren't
+rolled as in the real game.
+
+The game sometimes hangs while starting, in its Steam Cloud sync. Starting it
+on one CPU core got past that (`taskset -a -cp 3 <pid>` right after launch,
+then `taskset -a -cp 0-31 <pid>` with your own core range once it's up).
+
 The mod built by `scripts/build_sts2mcp.sh` starts a seeded run the way the
 headless host does: the default acts (act 1 is always Overgrowth) and
 everything unlocked, whatever your save has unlocked. The run is otherwise a
