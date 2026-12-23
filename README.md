@@ -9,6 +9,9 @@ roguelike. One policy, trained with Maskable PPO, plays all five characters.
 the game's ending: a winning training run, replayed in the real game (1.6x
 speed).*
 
+[Watch the full run on YouTube](https://youtu.be/gD8v65gai9g) (29 minutes, with
+sound).
+
 Training is distributed. Many headless copies of the game run in parallel
 Docker containers, and a Go coordinator connects them to a single learner.
 The headless game runs the game's own logic without rendering. With 20 actors
