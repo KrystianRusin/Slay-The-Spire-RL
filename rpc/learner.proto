@@ -205,6 +205,7 @@ message PolicyConfig {
   int32 attention_heads = 17;
   double target_kl = 18;
   double campfire_coef = 19;
+  double card_reward_coef = 20;
 }
 
 // n_steps of experience, played with the weights (run_id, policy_version).

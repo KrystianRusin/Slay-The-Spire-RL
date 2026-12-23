@@ -26,7 +26,7 @@ import torch
 from model import checkpoint
 from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.model_utils import train
-from model.policy import TrainingConfig, make_model
+from model.policy import TrainingConfig, exploration_coefs, make_model
 from rpc import learner_pb2 as pb
 from rpc.codec import BUFFER_FIELDS, config_to_proto, encode_state_dict, rollout_from_proto, state_dict_digest
 from rpc.publisher import WeightsPublisher
@@ -177,7 +177,7 @@ class Learner:
             raise NothingToTrain(f"every rollout in the round for v{self.version} was dropped")
         started = time.monotonic()
         stats = train(self.model, merge_rollouts(rollouts, self.model), target_kl=self.config.target_kl,
-                      campfire_coef=self.config.campfire_coef)
+                      explore=exploration_coefs(self.config))
         trained = self.version
         if self.checkpoint_dir:
             # Saved before it is published: once an actor can play with a version,

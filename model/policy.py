@@ -38,9 +38,10 @@ class TrainingConfig:
     # little left to learn, entropy crept up (0.68 -> 0.78 over a night) and
     # the policy got worse.
     ent_coef: float = 0.003
-    # Extra exploration at campfires only: how much the loss rewards keeping
-    # every legal option likely there. 0 turns it off.
+    # Extra exploration at campfires and card rewards: how much the loss rewards
+    # keeping every legal option likely there. 0 turns it off.
     campfire_coef: float = 0.05
+    card_reward_coef: float = 0.02
     # The KL brake: an update stops its remaining epochs once a minibatch's
     # approx KL (how far the policy moved) passes 1.5x this. 0 turns it off.
     target_kl: float = 0.03
@@ -59,6 +60,11 @@ class TrainingConfig:
     attention_width: int = 256
     attention_layers: int = 8
     attention_heads: int = 8
+
+
+def exploration_coefs(config):
+    """{decision: how strongly to keep exploring there}, for train()."""
+    return {"rest_site": config.campfire_coef, "card_reward": config.card_reward_coef}
 
 
 def make_model(config, env=None, device="cpu"):

@@ -9,8 +9,8 @@ import torch as th
 from model.model_utils import train, uniform_kl
 from model.policy import TrainingConfig, make_model
 from sts2.env import EXTRAS, GROUPS, N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
-from sts2.attention import WRITES_TO_TOKENS
-from sts2.vocab import VOCABS
+from sts2.attention import WRITES_TO_TOKENS, word_table
+from sts2.vocab import VOCABS, WORD_IDS, WORDS
 from tests.conftest import load_sts2
 from tests.rollouts import fill, make_buffer, play
 
@@ -135,8 +135,9 @@ def test_the_campfire_term_makes_upgrading_likely_again_when_resting_is_all_it_d
     rest, smith = [int(i) for i in mask[0].nonzero().flatten()[:2]]
     action = th.tensor([rest])
 
-    assert policy.at_campfire(obs).tolist() == [True]
-    assert policy.at_campfire(observe(combat())).tolist() == [False]
+    explore = {"rest_site": 1.0}
+    assert policy.exploration(obs, explore).tolist() == [1.0]
+    assert policy.exploration(observe(combat()), explore).tolist() == [0.0]
 
     expected = policy.evaluate_actions(obs, action, action_masks=mask)
     values, log_prob, entropy, log_probs = policy.evaluate_all(obs, action, mask)
@@ -151,7 +152,7 @@ def test_the_campfire_term_makes_upgrading_likely_again_when_resting_is_all_it_d
     dropped = policy.evaluate_all(obs, action, mask)[3][0, smith].exp().item()
     for _ in range(60):
         optimizer.zero_grad()
-        uniform_kl(policy.evaluate_all(obs, action, mask)[3], mask, policy.at_campfire(obs)).backward()
+        uniform_kl(policy.evaluate_all(obs, action, mask)[3], mask, policy.exploration(obs, explore)).backward()
         optimizer.step()
     revived = policy.evaluate_all(obs, action, mask)[3][0, smith].exp().item()
     assert dropped < 0.01 and revived > 0.3
@@ -182,7 +183,7 @@ def test_a_minibatch_worked_through_in_pieces_gives_the_same_update():
         model = make_model(config)
         buffer = play(model)
         buffer.observations["global_ids"][::5, 0, decision] = VOCABS["decision"].id_of("rest_site")
-        stats = train(model, buffer, campfire_coef=0.05, piece_size=piece_size)
+        stats = train(model, buffer, explore={"rest_site": 0.05, "card_reward": 0.02}, piece_size=piece_size)
         return stats, [parameter.grad for parameter in model.policy.parameters()]
 
     (stats, gradients), (stats_in_pieces, gradients_in_pieces) = update(128), update(50)  # 50, 50, 28
@@ -190,3 +191,42 @@ def test_a_minibatch_worked_through_in_pieces_gives_the_same_update():
     for whole, summed in zip(gradients, gradients_in_pieces):
         assert th.allclose(whole, summed, atol=1e-5)
     assert any(gradient.abs().max() > 1e-3 for gradient in gradients)
+
+
+def test_each_decision_explores_with_its_own_coefficient(model):
+    coefs = {"rest_site": 0.5, "card_reward": 0.25}
+    for payload, weight in (("rest_site", 0.5), ("card_reward", 0.25), ("shop", 0.0)):
+        assert model.policy.exploration(observe(load_sts2(payload)), coefs).tolist() == [weight]
+
+
+def test_the_words_of_a_card_are_what_its_text_says():
+    def words(label, name):
+        return {WORDS[i] for i in WORD_IDS[label][VOCABS[label].id_of(name)]}
+
+    assert words("card", "Accuracy") == {"additional", "damage", "deal", "shiv"}
+    assert "shiv" in words("card", "Blade Dance") & words("relic", "Ninja Scroll") & words("power", "Accuracy")
+    assert "poison" in words("card", "Deadly Poison") & words("relic", "Snecko Skull")
+    assert "shiv" not in words("card", "Backflip")
+    # Late in lists where two names share an id, so a position isn't an id.
+    assert words("power", "Weak") >= {"attack", "damage", "less"}
+    assert words("relic", "Snecko Skull") == {"additional", "apply", "poison"}
+    for label in WORD_IDS:
+        assert word_table(label).shape == (VOCABS[label].size, len(WORDS))
+        assert not word_table(label)[0].any()  # an unknown name says nothing
+
+
+def test_words_change_nothing_until_they_are_trained_and_then_carry_over_between_cards():
+    th.manual_seed(0)
+    model = make_model(SMALL)
+    extractor = model.policy.features_extractor
+    assert not extractor.words.weight.any()
+    before = extractor._names()["card"].detach()
+    assert th.equal(before, extractor.embeddings["card"].weight)
+
+    fill_buffer = play(model)
+    fill_buffer.observations["hand_ids"][:, :, 0] = VOCABS["card"].id_of("Blade Dance")
+    fill_buffer.observations["hand_num"][:, :, 0] = 1.0
+    train(model, fill_buffer)
+    assert extractor.words.weight.any()
+    moved = (extractor.words(extractor.words_card)).norm(dim=1)
+    assert moved[VOCABS["card"].id_of("Accuracy")] > 0  # never seen, but shares "shiv"

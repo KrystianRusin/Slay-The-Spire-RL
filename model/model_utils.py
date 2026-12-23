@@ -36,8 +36,8 @@ class TrainStats(NamedTuple):
     epochs: float = 0.0
 
 
-def uniform_kl(log_probs, action_masks, steps):
-    """KL(uniform over the legal actions || policy), summed over the chosen steps and averaged over all.
+def uniform_kl(log_probs, action_masks, weights):
+    """KL(uniform over the legal actions || policy) at each step times its weight, averaged over the steps.
 
     Its gradient on a logit is (probability - uniform), so an action the policy
     has all but dropped is pulled back as hard as any.
@@ -45,7 +45,7 @@ def uniform_kl(log_probs, action_masks, steps):
     legal = action_masks.float()
     counts = legal.sum(dim=1)
     mean_log_prob = (log_probs.masked_fill(~action_masks, 0.0) * legal).sum(dim=1) / counts
-    return ((-counts.log() - mean_log_prob) * steps).mean()
+    return ((-counts.log() - mean_log_prob) * weights).mean()
 
 
 def normalize_advantages(batch):
@@ -66,19 +66,21 @@ def split(batch, size):
     return [cut(batch, start) for start in range(0, len(batch["actions"]), size)]
 
 
-def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, campfire_coef=0.0):
+def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, explore=None):
     """Clipped PPO loss for a minibatch from CustomRolloutBuffer.get, or a piece of
     one, with its advantages normalized. Every term is a mean over the steps.
+
+    explore: {decision: coefficient}, where to reward keeping every option likely.
 
     log_prob and entropy come from the masked distribution, the one the actor
     sampled from, so the ratio compares like with like.
     """
     actions = batch["actions"].long().flatten()
     observations, masks = batch["observations"], batch["action_masks"]
-    campfire_loss = 0.0
-    if campfire_coef:
+    explore_loss = 0.0
+    if explore:
         values, log_prob, entropy, log_probs = policy.evaluate_all(observations, actions, masks)
-        campfire_loss = campfire_coef * uniform_kl(log_probs, masks, policy.at_campfire(observations))
+        explore_loss = uniform_kl(log_probs, masks, policy.exploration(observations, explore))
     else:
         values, log_prob, entropy = policy.evaluate_actions(observations, actions, action_masks=masks)
     values = values.flatten()
@@ -91,11 +93,11 @@ def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, campfire_coef=0.0):
 
     value_loss = th.nn.functional.mse_loss(batch["returns"], values)
     entropy_loss = -th.mean(entropy)
-    total = policy_loss + ent_coef * entropy_loss + vf_coef * value_loss + campfire_loss
+    total = policy_loss + ent_coef * entropy_loss + vf_coef * value_loss + explore_loss
     return PPOLoss(total, policy_loss, value_loss, entropy_loss, ratio)
 
 
-def train(model, buffer, progress_remaining=1.0, target_kl=0.0, campfire_coef=0.0, piece_size=PIECE_SIZE):
+def train(model, buffer, progress_remaining=1.0, target_kl=0.0, explore=None, piece_size=PIECE_SIZE):
     """One PPO update over buffer: n_epochs of shuffled minibatches.
 
     Errors propagate, so a broken update can't pass for a working one.
@@ -117,7 +119,7 @@ def train(model, buffer, progress_remaining=1.0, target_kl=0.0, campfire_coef=0.
             model.policy.optimizer.zero_grad()
             ratios, losses = [], 0.0
             for piece in split(normalize_advantages(batch), piece_size):
-                loss = ppo_loss(model.policy, piece, clip_range, model.ent_coef, model.vf_coef, campfire_coef)
+                loss = ppo_loss(model.policy, piece, clip_range, model.ent_coef, model.vf_coef, explore)
                 share = len(piece["actions"]) / len(batch["actions"])
                 (loss.total * share).backward()
                 ratios.append(loss.ratio.detach())

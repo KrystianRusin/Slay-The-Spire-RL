@@ -5,7 +5,7 @@ from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
 from sts2.env import EXTRAS, GROUPS, MAX_ENEMIES, MAX_HAND, MAX_OPTIONS, MAX_POTIONS, N_ACTIONS
-from sts2.vocab import VOCABS
+from sts2.vocab import VOCABS, WORD_IDS, WORDS
 
 # The groups whose tokens the heads read, in the order they're flattened.
 HEAD_GROUPS = (("global", 1), ("hand", MAX_HAND), ("enemies", MAX_ENEMIES), ("potions", MAX_POTIONS),
@@ -14,20 +14,34 @@ WRITES_TO_TOKENS = ("situation", "map_options", "deck_piles", "piles")
 HEAD_TOKENS = sum(rows for _, rows in HEAD_GROUPS)
 
 
+def word_table(label):
+    """A row per id of the vocabulary: the words its text uses, scaled to length 1."""
+    table = th.zeros(VOCABS[label].size, len(WORDS))
+    for row, words in enumerate(WORD_IDS[label]):
+        table[row, words] = 1.0
+    return nn.functional.normalize(table, dim=1)
+
+
 class AttentionExtractor(BaseFeaturesExtractor):
     def __init__(self, observation_space, embed_dim=64, width=256, layers=4, heads=8):
         super().__init__(observation_space, features_dim=HEAD_TOKENS * width)
         self.width = width
         labels = sorted({label for group in (*GROUPS.values(), *EXTRAS.values()) for label in group.ids})
         self.embeddings = nn.ModuleDict({label: nn.Embedding(VOCABS[label].size, embed_dim) for label in labels})
+        # What a card, relic, potion or power says is added to its name's
+        # embedding, so two that share words have something in common. One layer
+        # for all four: "shiv" means the same on a relic as on a card.
+        self.words = nn.Linear(len(WORDS), embed_dim, bias=False)
+        for label in WORD_IDS:
+            self.register_buffer(f"words_{label}", word_table(label), persistent=False)
         self.encoders = nn.ModuleDict({
             name: nn.Sequential(nn.Linear(len(group.ids) * embed_dim + group.n_num, width), nn.ReLU(),
                                 nn.Linear(width, width))
             for name, group in GROUPS.items()
         })
-        # What EXTRAS add to the tokens. Those in WRITES_TO_TOKENS start at zero
-        # (AttentionPolicy._build), so weights from before an input existed play
-        # the same with it.
+        # What EXTRAS add to the tokens. Those in WRITES_TO_TOKENS, like words
+        # above, start at zero (AttentionPolicy._build), so weights from before
+        # an input existed play the same with it.
         def size(name):
             return len(EXTRAS[name].ids) * embed_dim + EXTRAS[name].n_num
 
@@ -53,19 +67,24 @@ class AttentionExtractor(BaseFeaturesExtractor):
                 nn.init.zeros_(last_step.weight)
                 nn.init.zeros_(last_step.bias)
 
-    def _inputs(self, observations, name, group):
+    def _names(self):
+        """{label: the vector of every name in that vocabulary}."""
+        return {label: embedding.weight + self.words(getattr(self, f"words_{label}")) if label in WORD_IDS
+                else embedding.weight for label, embedding in self.embeddings.items()}
+
+    def _inputs(self, observations, name, group, names):
         """A group's rows as vectors: its names' embeddings, then its numbers."""
         num = observations[f"{name}_num"]
         if not group.ids:
             return num
         ids = observations[f"{name}_ids"].long()
-        embedded = [self.embeddings[label](ids[..., col].clamp(0, VOCABS[label].size - 1))
+        embedded = [nn.functional.embedding(ids[..., col].clamp(0, VOCABS[label].size - 1), names[label])
                     for col, label in enumerate(group.ids)]
         return th.cat([*embedded, num], dim=-1)
 
-    def _extras(self, observations):
+    def _extras(self, observations, names):
         """{group: what EXTRAS add to its tokens}."""
-        inputs = {name: self._inputs(observations, name, group) for name, group in EXTRAS.items()}
+        inputs = {name: self._inputs(observations, name, group, names) for name, group in EXTRAS.items()}
         cards = self.extra["pile_card"](inputs["piles"])
         copies = observations["piles_num"][..., -2:]  # in the draw pile, in the discard pile
         piles = th.einsum("bcw,bcp->bpw", cards, copies).flatten(1)
@@ -77,11 +96,12 @@ class AttentionExtractor(BaseFeaturesExtractor):
         }
 
     def forward(self, observations):
-        added = self._extras(observations)
+        names = self._names()
+        added = self._extras(observations, names)
         tokens, present, spans, start = [], [], {}, 0
         for name, group in GROUPS.items():
             num = observations[f"{name}_num"]
-            tokens.append(self.encoders[name](self._inputs(observations, name, group)) + self.kinds[name]
+            tokens.append(self.encoders[name](self._inputs(observations, name, group, names)) + self.kinds[name]
                           + added.get(name, 0.0))
             present.append(num[..., 0] > 0)  # column 0 is "this row is present"
             spans[name] = (start, start + group.rows)
@@ -197,10 +217,10 @@ class AttentionPolicy(MaskableActorCriticPolicy):
         return in_fight.astype(np.int8) * 2 + has_options.astype(np.int8)
 
     @staticmethod
-    def at_campfire(observations):
-        """Which steps are a campfire choice."""
-        column = GROUPS["global"].ids.index("decision")
-        return observations["global_ids"][:, 0, column].long() == VOCABS["decision"].id_of("rest_site")
+    def exploration(observations, coefs):
+        """Each step's exploration coefficient, from coefs: {decision: coefficient}."""
+        decisions = observations["global_ids"][:, 0, GROUPS["global"].ids.index("decision")].long()
+        return sum(coef * (decisions == VOCABS["decision"].id_of(decision)) for decision, coef in coefs.items())
 
     def evaluate_all(self, observations, actions, action_masks):
         """evaluate_actions, plus the log-probability of every action."""
@@ -223,5 +243,6 @@ class AttentionPolicy(MaskableActorCriticPolicy):
                     nn.init.zeros_(module.bias)
         for name in WRITES_TO_TOKENS:  # super()._build has initialized every layer
             nn.init.zeros_(self.features_extractor.extra[name].weight)
+        nn.init.zeros_(self.features_extractor.words.weight)
         # The optimizer was made for the Linears just replaced.
         self.optimizer = self.optimizer_class(self.parameters(), lr=lr_schedule(1), **self.optimizer_kwargs)

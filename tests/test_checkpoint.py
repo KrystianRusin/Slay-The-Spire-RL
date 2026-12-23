@@ -200,7 +200,7 @@ def test_tuning_settings_can_change_on_resume_and_take_effect(tmp_path):
 
 def without_the_new_inputs(model):
     """model's weights and optimizer state as a checkpoint from before the network had them."""
-    new = ("features_extractor.extra.", "features_extractor.embeddings.boss.")
+    new = checkpoint._NEW_INPUTS
     names = [name for name, _ in model.policy.named_parameters()]
     kept = [i for i, name in enumerate(names) if not name.startswith(new)]
     optimizer = model.policy.optimizer.state_dict()
@@ -221,7 +221,7 @@ def test_a_checkpoint_from_before_the_new_inputs_resumes_with_each_optimizer_sta
     before = dict(service.policy.named_parameters())
     for name, parameter in model.policy.named_parameters():
         state = model.policy.optimizer.state.get(parameter)
-        if name.startswith(("features_extractor.extra.", "features_extractor.embeddings.boss.")):
+        if name.startswith(checkpoint._NEW_INPUTS):
             assert not state
         else:
             assert th.equal(parameter, before[name])

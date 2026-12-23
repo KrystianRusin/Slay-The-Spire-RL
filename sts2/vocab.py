@@ -77,10 +77,27 @@ SMALL = {
 KEYWORDS = ["Exhaust", "Ethereal", "Retain", "Innate", "Unplayable", "Sly", "Eternal"]
 
 
+def _read(name):
+    return json.loads((Path(__file__).parent / name).read_text(encoding="utf-8"))
+
+
 def _load():
-    generated = json.loads((Path(__file__).parent / "vocab.json").read_text(encoding="utf-8"))
-    all_lists = {**generated, **SMALL}
+    all_lists = {**_read("vocab.json"), **SMALL}
     return {label: Vocabulary(label, names) for label, names in all_lists.items()}
 
 
+def _load_words():
+    """{label: for each id, the numbers of the words its text uses}, and how many words there are."""
+    names, table = _read("vocab.json"), _read("words.json")
+    words = table.pop("words")
+    word_ids = {}
+    for label, rows in table.items():
+        by_id = [set() for _ in range(VOCABS[label].size)]
+        for name, row in zip(names[label], rows, strict=True):  # names spelled alike share an id
+            by_id[VOCABS[label].id_of(name)].update(row)
+        word_ids[label] = [sorted(row) for row in by_id]
+    return word_ids, words
+
+
 VOCABS = _load()
+WORD_IDS, WORDS = _load_words()  # what cards, relics, potions and powers say (scripts/generate_sts2_vocab.py)

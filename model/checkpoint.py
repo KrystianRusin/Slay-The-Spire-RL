@@ -23,13 +23,13 @@ MILESTONE = 100
 # Settings that only steer the update, not the network's shape or what actors
 # compute: a run can resume with these changed (lower the entropy bonus when
 # progress stalls, say). Anything else changed means a different run.
-TUNABLE = ("learning_rate", "ent_coef", "campfire_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
+TUNABLE = ("learning_rate", "ent_coef", "campfire_coef", "card_reward_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
 _NAME = re.compile(r"^v(\d+)\.pt$")
 _LAYER = re.compile(r"features_extractor\.encoder\.layers\.(\d+)\.")
 _TEMP_SUFFIX = ".tmp"
 # A run can also resume with more of these, but not fewer.
 GROWABLE = ("attention_layers",)
-_NEW_INPUTS = ("features_extractor.extra.", "features_extractor.embeddings.boss.")
+_NEW_INPUTS = ("features_extractor.extra.", "features_extractor.words.", "features_extractor.embeddings.boss.")
 
 
 class ConfigMismatch(Exception):
