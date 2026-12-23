@@ -4,6 +4,11 @@ import numpy as np
 import torch as th
 
 
+# How many steps go through the network at once. A minibatch is worked through in
+# pieces of this size and their gradients added up: the same update, less GPU memory.
+PIECE_SIZE = 128
+
+
 class PPOLoss(NamedTuple):
     total: th.Tensor
     policy: th.Tensor
@@ -43,8 +48,27 @@ def uniform_kl(log_probs, action_masks, steps):
     return ((-counts.log() - mean_log_prob) * steps).mean()
 
 
+def normalize_advantages(batch):
+    """batch with its advantages at mean 0, standard deviation 1."""
+    advantages = batch["advantages"]
+    if len(advantages) > 1:
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+    return {**batch, "advantages": advantages}
+
+
+def split(batch, size):
+    """batch cut into pieces of up to size steps."""
+    def cut(value, start):
+        if isinstance(value, dict):
+            return {key: cut(inner, start) for key, inner in value.items()}
+        return value[start:start + size]
+
+    return [cut(batch, start) for start in range(0, len(batch["actions"]), size)]
+
+
 def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, campfire_coef=0.0):
-    """Clipped PPO loss for one minibatch from CustomRolloutBuffer.get.
+    """Clipped PPO loss for a minibatch from CustomRolloutBuffer.get, or a piece of
+    one, with its advantages normalized. Every term is a mean over the steps.
 
     log_prob and entropy come from the masked distribution, the one the actor
     sampled from, so the ratio compares like with like.
@@ -60,9 +84,6 @@ def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, campfire_coef=0.0):
     values = values.flatten()
 
     advantages = batch["advantages"]
-    if len(advantages) > 1:
-        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
-
     ratio = th.exp(log_prob - batch["log_probs"])
     policy_loss_1 = advantages * ratio
     policy_loss_2 = advantages * th.clamp(ratio, 1 - clip_range, 1 + clip_range)
@@ -74,7 +95,7 @@ def ppo_loss(policy, batch, clip_range, ent_coef, vf_coef, campfire_coef=0.0):
     return PPOLoss(total, policy_loss, value_loss, entropy_loss, ratio)
 
 
-def train(model, buffer, progress_remaining=1.0, target_kl=0.0, campfire_coef=0.0):
+def train(model, buffer, progress_remaining=1.0, target_kl=0.0, campfire_coef=0.0, piece_size=PIECE_SIZE):
     """One PPO update over buffer: n_epochs of shuffled minibatches.
 
     Errors propagate, so a broken update can't pass for a working one.
@@ -93,18 +114,23 @@ def train(model, buffer, progress_remaining=1.0, target_kl=0.0, campfire_coef=0.
     for _ in range(model.n_epochs):
         epoch = []
         for batch in buffer.get(model.batch_size, groups=groups):
-            loss = ppo_loss(model.policy, batch, clip_range, model.ent_coef, model.vf_coef, campfire_coef)
-            ratio = loss.ratio.detach()
+            model.policy.optimizer.zero_grad()
+            ratios, losses = [], 0.0
+            for piece in split(normalize_advantages(batch), piece_size):
+                loss = ppo_loss(model.policy, piece, clip_range, model.ent_coef, model.vf_coef, campfire_coef)
+                share = len(piece["actions"]) / len(batch["actions"])
+                (loss.total * share).backward()
+                ratios.append(loss.ratio.detach())
+                losses += th.stack([loss.policy, loss.value, loss.entropy]).detach() * share
+            ratio = th.cat(ratios)
             if first_ratio is None:
                 first_ratio = ratio  # computed before any optimizer step
 
-            model.policy.optimizer.zero_grad()
-            loss.total.backward()
             th.nn.utils.clip_grad_norm_(model.policy.parameters(), model.max_grad_norm)
             model.policy.optimizer.step()
 
             approx_kl = th.mean(ratio - 1 - th.log(ratio))
-            epoch.append([loss.policy.item(), loss.value.item(), loss.entropy.item(), approx_kl.item()])
+            epoch.append([*losses.tolist(), approx_kl.item()])
             if target_kl and approx_kl.item() > 1.5 * target_kl:
                 braked = True  # the policy moved far enough for this round
                 break

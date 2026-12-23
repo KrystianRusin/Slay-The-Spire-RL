@@ -1,15 +1,18 @@
 """The attention network: shapes, slot symmetry, absent rows, and that it trains."""
 import copy
+import dataclasses
 
+import numpy as np
 import pytest
 import torch as th
 
 from model.model_utils import train, uniform_kl
 from model.policy import TrainingConfig, make_model
-from sts2.env import EXTRAS, N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
+from sts2.env import EXTRAS, GROUPS, N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
 from sts2.attention import WRITES_TO_TOKENS
+from sts2.vocab import VOCABS
 from tests.conftest import load_sts2
-from tests.rollouts import fill, make_buffer
+from tests.rollouts import fill, make_buffer, play
 
 SMALL = TrainingConfig(n_steps=64, batch_size=32, embed_dim=8, attention_width=32,
                        attention_layers=2, attention_heads=4)
@@ -167,3 +170,23 @@ def test_the_added_inputs_change_nothing_until_they_are_trained(model):
     for layer in WRITES_TO_TOKENS:
         th.nn.init.normal_(trained.policy.features_extractor.extra[layer].weight)
     assert not th.allclose(logits(trained, obs), logits(trained, filled), atol=1e-3)
+
+
+def test_a_minibatch_worked_through_in_pieces_gives_the_same_update():
+    config = dataclasses.replace(SMALL, n_epochs=1, batch_size=128)
+    decision = GROUPS["global"].ids.index("decision")
+
+    def update(piece_size):
+        th.manual_seed(0)
+        np.random.seed(0)
+        model = make_model(config)
+        buffer = play(model)
+        buffer.observations["global_ids"][::5, 0, decision] = VOCABS["decision"].id_of("rest_site")
+        stats = train(model, buffer, campfire_coef=0.05, piece_size=piece_size)
+        return stats, [parameter.grad for parameter in model.policy.parameters()]
+
+    (stats, gradients), (stats_in_pieces, gradients_in_pieces) = update(128), update(50)  # 50, 50, 28
+    assert stats_in_pieces == pytest.approx(stats, rel=1e-3, abs=1e-5)
+    for whole, summed in zip(gradients, gradients_in_pieces):
+        assert th.allclose(whole, summed, atol=1e-5)
+    assert any(gradient.abs().max() > 1e-3 for gradient in gradients)

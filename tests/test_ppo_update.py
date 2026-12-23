@@ -6,7 +6,7 @@ import pytest
 import torch as th
 from sb3_contrib.ppo_mask import MaskablePPO
 
-from model.model_utils import ppo_loss, train, uniform_kl
+from model.model_utils import normalize_advantages, ppo_loss, train, uniform_kl
 from sts2.env import Sts2Env
 
 from tests.rollouts import fill, make_buffer
@@ -27,7 +27,7 @@ def batch(model):
 
 
 def batch_loss(model, batch, **changes):
-    return ppo_loss(model.policy, dict(batch, **changes), clip_range=0.2, ent_coef=0.01, vf_coef=0.5)
+    return ppo_loss(model.policy, normalize_advantages(dict(batch, **changes)), clip_range=0.2, ent_coef=0.01, vf_coef=0.5)
 
 
 def test_policy_loss_ignores_the_scale_and_offset_of_advantages(model, batch):
