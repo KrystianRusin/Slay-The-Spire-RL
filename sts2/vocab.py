@@ -65,6 +65,9 @@ SMALL = {
     "intent": ["Attack", "Buff", "CardDebuff", "DeathBlow", "Debuff", "DebuffStrong", "Defend", "Escape",
                "Heal", "Sleep", "Status", "Stun", "Summon", "Unknown", "Hidden"],
     "rest_option": ["HEAL", "SMITH", "LIFT", "TOKE", "DIG", "RECALL", "COOK", "CLEAR", "MEND", "HATCH"],
+    "boss": ["AEONGLASS_BOSS", "CEREMONIAL_BEAST_BOSS", "KAISER_CRAB_BOSS", "KNOWLEDGE_DEMON_BOSS",
+             "LAGAVULIN_MATRIARCH_BOSS", "QUEEN_BOSS", "SOUL_FYSH_BOSS", "TEST_SUBJECT_BOSS",
+             "THE_INSATIABLE_BOSS", "THE_KIN_BOSS", "VANTOM_BOSS", "WATERFALL_GIANT_BOSS"],
     # What one row of the options list is.
     "option_kind": ["map_node", "reward_card", "select_card", "bundle", "event_option", "rest_option",
                     "shop_card", "shop_relic", "shop_potion", "shop_removal"],

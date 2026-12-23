@@ -4,9 +4,10 @@ import copy
 import pytest
 import torch as th
 
-from model.model_utils import train
+from model.model_utils import train, uniform_kl
 from model.policy import TrainingConfig, make_model
-from sts2.env import N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
+from sts2.env import EXTRAS, N_ACTIONS, PLAY_BASE, POTION_BASE, TARGETS, Sts2Env
+from sts2.attention import WRITES_TO_TOKENS
 from tests.conftest import load_sts2
 from tests.rollouts import fill, make_buffer
 
@@ -118,3 +119,51 @@ def test_the_kl_brake_stops_an_update_that_moves_too_far():
     model.policy.optimizer.param_groups[0]["lr"] = 0.05  # big steps: KL passes any small target at once
     stats = train(model, fill(make_buffer(model.observation_space, size=64)), target_kl=1e-4)
     assert stats.epochs < model.n_epochs
+
+
+def test_the_campfire_term_makes_upgrading_likely_again_when_resting_is_all_it_does():
+    th.manual_seed(1)
+    model = make_model(SMALL)
+    policy = model.policy
+    env = Sts2Env()
+    env.update_game_state(load_sts2("rest_site"))
+    obs = observe(load_sts2("rest_site"))
+    mask = th.as_tensor(env.action_mask())[None]
+    rest, smith = [int(i) for i in mask[0].nonzero().flatten()[:2]]
+    action = th.tensor([rest])
+
+    assert policy.at_campfire(obs).tolist() == [True]
+    assert policy.at_campfire(observe(combat())).tolist() == [False]
+
+    expected = policy.evaluate_actions(obs, action, action_masks=mask)
+    values, log_prob, entropy, log_probs = policy.evaluate_all(obs, action, mask)
+    for got, want in zip((values, log_prob, entropy), expected):
+        assert th.allclose(got, want, atol=1e-6)
+
+    optimizer = th.optim.Adam(policy.parameters(), lr=3e-3)
+    for _ in range(60):  # teach it to always rest
+        optimizer.zero_grad()
+        (-policy.evaluate_all(obs, action, mask)[1].mean()).backward()
+        optimizer.step()
+    dropped = policy.evaluate_all(obs, action, mask)[3][0, smith].exp().item()
+    for _ in range(60):
+        optimizer.zero_grad()
+        uniform_kl(policy.evaluate_all(obs, action, mask)[3], mask, policy.at_campfire(obs)).backward()
+        optimizer.step()
+    revived = policy.evaluate_all(obs, action, mask)[3][0, smith].exp().item()
+    assert dropped < 0.01 and revived > 0.3
+
+
+def test_the_added_inputs_change_nothing_until_they_are_trained(model):
+    obs = observe(combat())
+    filled = {key: value.clone() for key, value in obs.items()}
+    for group in EXTRAS:
+        filled[f"{group}_num"] = th.rand_like(filled[f"{group}_num"])
+        if EXTRAS[group].ids:
+            filled[f"{group}_ids"] = th.ones_like(filled[f"{group}_ids"])
+    assert th.equal(logits(model, obs), logits(model, filled))
+
+    trained = copy.deepcopy(model)
+    for layer in WRITES_TO_TOKENS:
+        th.nn.init.normal_(trained.policy.features_extractor.extra[layer].weight)
+    assert not th.allclose(logits(trained, obs), logits(trained, filled), atol=1e-3)

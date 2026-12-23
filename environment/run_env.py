@@ -112,6 +112,7 @@ class Actor:
         self.on_weights_gone = on_weights_gone
         self.reward_scale = reward_scale
         self.candidate = None  # (obs_tensor, action, value, log_prob, mask)
+        self.command = None  # the candidate's command
         self.episode_reward = 0.0
         self.episode_steps = 0
 
@@ -133,12 +134,13 @@ class Actor:
             self.on_weights_gone()
             action, value, log_prob = self.policy.decide(obs_tensor, mask)
         self.candidate = (obs_tensor, action, value, log_prob, mask)
-        return action, commands[action]
+        self.command = commands[action]
+        return action, self.command
 
     def accepted(self, reply):
         """The host carried out the candidate and answered with reply."""
         previous = self.env.state
-        self.env.update_game_state(reply)
+        self.env.update_game_state(reply, self.command)
         reward = self.env.calculate_reward(previous, reply)
         self._record(reward, self.env.is_done(reply))
 

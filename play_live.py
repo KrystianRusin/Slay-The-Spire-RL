@@ -126,7 +126,7 @@ def main():
     if state is None:
         sys.exit(f"No checkpoints in {args.checkpoints}. Train first.")
     model = make_model(state["config"] if isinstance(state["config"], TrainingConfig) else TrainingConfig())
-    model.policy.load_state_dict(state["policy"])
+    checkpoint.load_policy(model.policy, state["policy"])
     model.policy.set_training_mode(False)
     print(f"Loaded policy v{state['version']} from {state['path']}", flush=True)
 
@@ -134,7 +134,7 @@ def main():
     env = Sts2Env()
     runs = 0
     character = args.character or random.choice(CHARACTERS)
-    last_payload = None
+    last_payload = command = None
     in_run = False
 
     while True:
@@ -168,7 +168,7 @@ def main():
 
         # The same screen again (e.g. after a refused action) keeps its refusals.
         if payload != last_payload:
-            env.update_game_state(payload)
+            env.update_game_state(payload, command)
             last_payload = payload
 
         while True:

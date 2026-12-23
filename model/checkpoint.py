@@ -23,9 +23,10 @@ MILESTONE = 100
 # Settings that only steer the update, not the network's shape or what actors
 # compute: a run can resume with these changed (lower the entropy bonus when
 # progress stalls, say). Anything else changed means a different run.
-TUNABLE = ("learning_rate", "ent_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
+TUNABLE = ("learning_rate", "ent_coef", "campfire_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
 _NAME = re.compile(r"^v(\d+)\.pt$")
 _TEMP_SUFFIX = ".tmp"
+_NEW_INPUTS = ("features_extractor.extra.", "features_extractor.embeddings.boss.")
 
 
 class ConfigMismatch(Exception):
@@ -80,7 +81,11 @@ def load_latest(directory):
     checkpoints = list_checkpoints(directory)
     if not checkpoints:
         return None
-    _, path = checkpoints[-1]
+    return load_file(checkpoints[-1][1])
+
+
+def load_file(path):
+    """One checkpoint file as a dict, its config as a TrainingConfig."""
     # weights_only: only tensors and plain containers, never arbitrary pickled objects.
     # map_location: a checkpoint saved by a GPU learner loads anywhere (restore
     # copies the weights onto the model's own device).
@@ -107,10 +112,30 @@ def check_config(saved, wanted):
     return [d for d in differences if d.split(":")[0] in TUNABLE]
 
 
+def load_policy(policy, state_dict):
+    """Load weights into policy. Inputs the network gained since they were saved
+    (sts2/attention.py) keep their starting values, which leave its play unchanged."""
+    missing, unexpected = policy.load_state_dict(state_dict, strict=False)
+    wrong = [*unexpected, *[key for key in missing if not any(new in key for new in _NEW_INPUTS)]]
+    if wrong:
+        raise RuntimeError(f"these weights don't fit the network: {', '.join(wrong)}")
+
+
+def _optimizer_state(policy, state):
+    """state's optimizer state, renumbered for policy's parameters: they are saved
+    by position, and policy may have parameters the checkpoint doesn't."""
+    saved = state["optimizer"]
+    names = [name for name, _ in policy.named_parameters()]
+    positions = [i for i, name in enumerate(names) if name in state["policy"]]
+    group = saved["param_groups"][0]
+    return {"state": {positions[i]: values for i, values in saved["state"].items()},
+            "param_groups": [{**group, "params": list(range(len(names)))}]}
+
+
 def restore(model, state):
     """Load a checkpoint's weights and optimizer state into model."""
-    model.policy.load_state_dict(state["policy"])
-    model.policy.optimizer.load_state_dict(state["optimizer"])
+    load_policy(model.policy, state["policy"])
+    model.policy.optimizer.load_state_dict(_optimizer_state(model.policy, state))
     # The optimizer state carries the learning rate it was saved with: use the model's own.
     for group in model.policy.optimizer.param_groups:
         group["lr"] = model.learning_rate

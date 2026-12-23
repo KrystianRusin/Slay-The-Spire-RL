@@ -69,6 +69,15 @@ def _card(card, index=None):
     }
 
 
+def _map_nodes(game_map):
+    """The mod's map nodes in the host's shape, the player's own marked current."""
+    here = game_map.get("current_position") or {}
+    return [{"col": n["col"], "row": n["row"], "type": n.get("type"),
+             "children": [{"col": col, "row": row} for col, row in n.get("children") or []],
+             "current": (n["col"], n["row"]) == (here.get("col"), here.get("row"))}
+            for n in game_map.get("nodes") or []]
+
+
 def _intent(intent):
     """Mod intents carry the damage as a label like '11' or '5x2'."""
     out = {"type": intent.get("type")}
@@ -107,6 +116,7 @@ class LiveGame:
         self.events = EventKeys(events_table)
         self.deck = []          # last deck seen in combat (the mod only lists piles there)
         self.act_start = {}     # act -> the total floor count when it began
+        self.boss = (None, None)  # (act, its boss), from the last map seen
         self.translate = {}     # what the last payload's host-style indices mean to the mod
         self.picked = None      # character clicked on the character select screen
         self.seed = None        # the seed new runs start on (None: the game picks one)
@@ -305,7 +315,11 @@ class LiveGame:
         act, total = int(run.get("act") or 1), int(run.get("floor") or 0)
         opens_on_map = act > 1 and s.get("state_type") == "map"
         self.act_start.setdefault(act, total if opens_on_map else max(total - 1, 0))
-        return {"act": act, "floor": total - self.act_start[act], "room_type": room}
+        boss = (s.get("map") or {}).get("boss")  # sent with the map only
+        if boss:
+            self.boss = (act, {"id": boss.get("id"), "name": boss.get("name")})
+        return {"act": act, "floor": total - self.act_start[act], "room_type": room,
+                "boss": self.boss[1] if self.boss[0] == act else None}
 
     def _player(self, s):
         p = s.get("player") or {}
@@ -317,41 +331,46 @@ class LiveGame:
             "deck": self.deck, "deck_size": len(self.deck),
         }
 
+    def _fight(self, s):
+        """The combat_play part of a payload."""
+        p, battle = s.get("player") or {}, s.get("battle") or {}
+        piles = (p.get("hand") or []) + (p.get("draw_pile") or []) + (p.get("discard_pile") or []) + \
+            (p.get("exhaust_pile") or [])
+        self.deck = [_card(c) for c in piles]
+        enemies = [e for e in battle.get("enemies") or [] if (e.get("hp") or 0) > 0]
+        self.translate["targets"] = {i: e.get("entity_id") for i, e in enumerate(enemies)}
+        fight = {
+            "decision": "combat_play", "round": battle.get("round"), "energy": p.get("energy"),
+            "max_energy": p.get("max_energy"), "hand": [_card(c, i) for i, c in enumerate(p.get("hand") or [])],
+            "enemies": [{"index": i, "name": e.get("name"), "hp": e.get("hp"), "max_hp": e.get("max_hp"),
+                         "block": e.get("block"),
+                         "intents": [_intent(x) for x in e.get("intents") or []],
+                         "intends_attack": any(str(x.get("type", "")).startswith("Attack")
+                                               for x in e.get("intents") or []),
+                         "powers": [{"name": w.get("name"), "amount": w.get("amount")}
+                                    for w in e.get("status") or []]}
+                        for i, e in enumerate(enemies)],
+            "player_powers": [{"name": w.get("name"), "amount": w.get("amount")} for w in p.get("status") or []],
+            "draw_pile_count": p.get("draw_pile_count"), "discard_pile_count": p.get("discard_pile_count"),
+            "draw_pile": [_card(c) for c in p.get("draw_pile") or []],
+            "discard_pile": [_card(c) for c in p.get("discard_pile") or []],
+            "stars": p.get("stars"), "orb_slots": p.get("orb_slots"),
+            "orbs": [{"name": o.get("name"), "passive": o.get("passive_val"), "evoke": o.get("evoke_val")}
+                     for o in p.get("orbs") or []],
+        }
+        pets = p.get("pets") or []
+        if pets:
+            fight["osty"] = {k: pets[0].get(k) for k in ("hp", "max_hp", "block", "alive")}
+        return fight
+
     def to_payload(self, s):
         """The host-style payload for a decision screen, or None if it isn't one."""
         kind = s.get("state_type")
         payload = {"type": "decision", "context": self._context(s, ROOM_TYPES.get(kind)), "player": self._player(s)}
         self.translate = {"kind": kind}
-        p = s.get("player") or {}
 
         if kind in COMBAT_STATES:
-            battle = s.get("battle") or {}
-            hand = [_card(c, i) for i, c in enumerate(p.get("hand") or [])]
-            piles = (p.get("hand") or []) + (p.get("draw_pile") or []) + (p.get("discard_pile") or []) + \
-                (p.get("exhaust_pile") or [])
-            self.deck = [_card(c) for c in piles]
-            enemies = [e for e in battle.get("enemies") or [] if (e.get("hp") or 0) > 0]
-            self.translate["targets"] = {i: e.get("entity_id") for i, e in enumerate(enemies)}
-            pets = p.get("pets") or []
-            payload.update({
-                "decision": "combat_play", "round": battle.get("round"), "energy": p.get("energy"),
-                "max_energy": p.get("max_energy"), "hand": hand,
-                "enemies": [{"index": i, "name": e.get("name"), "hp": e.get("hp"), "max_hp": e.get("max_hp"),
-                             "block": e.get("block"),
-                             "intents": [_intent(x) for x in e.get("intents") or []],
-                             "intends_attack": any(str(x.get("type", "")).startswith("Attack")
-                                                   for x in e.get("intents") or []),
-                             "powers": [{"name": w.get("name"), "amount": w.get("amount")}
-                                        for w in e.get("status") or []]}
-                            for i, e in enumerate(enemies)],
-                "player_powers": [{"name": w.get("name"), "amount": w.get("amount")} for w in p.get("status") or []],
-                "draw_pile_count": p.get("draw_pile_count"), "discard_pile_count": p.get("discard_pile_count"),
-                "stars": p.get("stars"), "orb_slots": p.get("orb_slots"),
-                "orbs": [{"name": o.get("name"), "passive": o.get("passive_val"), "evoke": o.get("evoke_val")}
-                         for o in p.get("orbs") or []],
-            })
-            if pets:
-                payload["osty"] = {k: pets[0].get(k) for k in ("hp", "max_hp", "block", "alive")}
+            payload.update(self._fight(s))
             payload["player"]["deck"], payload["player"]["deck_size"] = self.deck, len(self.deck)
             return payload
 
@@ -359,7 +378,8 @@ class LiveGame:
             options = (s.get("map") or {}).get("next_options") or []
             self.translate["nodes"] = {(o["col"], o["row"]): o["index"] for o in options}
             payload.update({"decision": "map_select",
-                            "choices": [{"col": o["col"], "row": o["row"], "type": o.get("type")} for o in options]})
+                            "choices": [{"col": o["col"], "row": o["row"], "type": o.get("type")} for o in options],
+                            "map": [_map_nodes(s["map"])]})
             return payload
 
         if kind == "card_reward":
@@ -374,6 +394,8 @@ class LiveGame:
                          re.search(r"\d+", select.get("prompt") or "").group(), 1)
             payload.update({"decision": "card_select", "cards": [_card(c) for c in select.get("cards") or []],
                             "min_select": count, "max_select": count})
+            if s.get("battle"):
+                payload["fight"] = self._fight(s)
             self.translate["choose"] = select.get("screen_type") == "choose"
             return payload
 

@@ -38,6 +38,9 @@ class TrainingConfig:
     # little left to learn, entropy crept up (0.68 -> 0.78 over a night) and
     # the policy got worse.
     ent_coef: float = 0.003
+    # Extra exploration at campfires only: how much the loss rewards keeping
+    # every legal option likely there. 0 turns it off.
+    campfire_coef: float = 0.05
     # The KL brake: an update stops its remaining epochs once a minibatch's
     # approx KL (how far the policy moved) passes 1.5x this. 0 turns it off.
     target_kl: float = 0.03

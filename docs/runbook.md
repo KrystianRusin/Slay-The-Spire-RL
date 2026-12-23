@@ -143,6 +143,17 @@ print('last 500 runs: mean floor', sum(r.get('floor') or 0 for r in recent) / le
       ' wins', sum(r['outcome'] == 'victory' for r in recent))"
 ```
 
+### How good is a checkpoint?
+
+Training games sample their actions. `evaluate.py` plays the same seeds sampled
+and greedy (always the likeliest action) and prints floors, acts and wins for
+each. `--runs` is per character and mode.
+
+```bash
+docker compose run --rm --no-deps -v ./run/train/sts2-learner/checkpoints:/checkpoints:ro \
+  actor python3 /opt/sts/app/evaluate.py /checkpoints/v015000.pt --runs 60 --workers 12
+```
+
 ## 2b. A long training run while you develop
 
 `scripts/train.sh` runs a training stack that development can't disturb: its

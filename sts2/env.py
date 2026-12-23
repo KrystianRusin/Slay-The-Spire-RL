@@ -34,6 +34,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from sts2.paths import PATH_NUM, NO_PATHS, paths_beyond
 from sts2.vocab import KEYWORDS, VOCABS
 
 MAX_HAND = 10
@@ -46,6 +47,8 @@ MAX_PLAYER_POWERS = 16
 ENEMY_POWERS = 6
 ENEMY_INTENTS = 2
 MAX_ORBS = 10
+MAX_MAP_OPTIONS = 8
+MAX_PILE_CARDS = 40
 TARGETS = 1 + MAX_ENEMIES  # "no target" + one per enemy slot
 
 END_TURN = 0
@@ -106,6 +109,21 @@ GROUPS = {
                      ("present", "enabled", "price", *CARD_NUM[1:], "selected", "on_sale", "col", "row")),
 }
 
+# Inputs that are added onto the tokens of GROUPS instead of being tokens
+# themselves (sts2/attention.py).
+EXTRAS = {
+    # Onto the global token: the act's boss, what opened the current card
+    # selection (the card or potion played, or the screen before it), and what
+    # the paths from the player's map node hold.
+    "situation": Group(1, ("boss", "card", "potion", "decision"), PATH_NUM),
+    # Onto option row k of a map screen: what the paths beyond that node hold.
+    "map_options": Group(MAX_MAP_OPTIONS, (), PATH_NUM),
+    # Onto deck row k: how many copies are in the draw and discard piles.
+    "deck_piles": Group(MAX_DECK, (), ("in_draw", "in_discard")),
+    # Onto the global token, summed: every distinct card in the two piles.
+    "piles": Group(MAX_PILE_CARDS, ("card", "card_type"), (*CARD_NUM, "in_draw", "in_discard")),
+}
+
 
 def _f(value, scale=1.0):
     """value / scale as a float, with None and junk as 0."""
@@ -124,6 +142,14 @@ def _card_name(card):
     return str(card.get("name") or "").rstrip("+").strip()
 
 
+def _is_upgraded(card):
+    return bool(card.get("upgraded")) or str(card.get("name") or "").endswith("+")
+
+
+def _card_key(card):
+    return _card_name(card), _is_upgraded(card)
+
+
 def card_features(card):
     """The numeric features shared by every place a card appears (CARD_NUM)."""
     stats = card.get("stats") or {}
@@ -132,8 +158,7 @@ def card_features(card):
     other = sum(_f(v) for k, v in stats.items() if k not in ("damage", "ostydamage", "block"))
     keywords = {str(k).casefold() for k in card.get("keywords") or []}
     cost = card.get("card_cost", card.get("cost"))  # shop entries: "cost" is the gold price
-    upgraded = bool(card.get("upgraded")) or str(card.get("name") or "").endswith("+")
-    return [1.0, _f(cost, 5), _f(card.get("star_cost"), 5), float(upgraded), _f(damage, 30),
+    return [1.0, _f(cost, 5), _f(card.get("star_cost"), 5), float(_is_upgraded(card)), _f(damage, 30),
             _f(block, 30), _f(other, 10), *[float(k.casefold() in keywords) for k in KEYWORDS]]
 
 
@@ -213,6 +238,24 @@ def live_enemies(state):
     return [e for e in state.get("enemies") or [] if (e.get("hp") or 0) > 0][:MAX_ENEMIES]
 
 
+def fight_state(state):
+    """The fight a payload shows: the payload itself, or the one a mid-fight card selection carries."""
+    return state if state.get("decision") == "combat_play" else state.get("fight") or {}
+
+
+def selection_source(state, command):
+    """What opened a card selection, from the payload before it and the command
+    that answered that one: {"card"|"potion": its name, "decision": the screen}."""
+    source = {"decision": state.get("decision")}
+    args = (command or {}).get("args") or {}
+    for name, key, items in (("play_card", "card", state.get("hand")),
+                             ("use_potion", "potion", (state.get("player") or {}).get("potions"))):
+        if (command or {}).get("action") == name:
+            item = next((i for i in items or [] if i.get("index") == args.get(f"{key}_index")), {})
+            source[key] = _card_name(item) if key == "card" else item.get("name")
+    return source
+
+
 # Rewards for the milestones a run is judged by (see Sts2Env.calculate_reward).
 ACT_CLEARED = 15.0
 ELITE_WON = 3.0
@@ -276,9 +319,10 @@ class Sts2Env(gym.Env):
         self.gamma = gamma
         self.action_space = spaces.Discrete(N_ACTIONS)
         space = {}
-        for name, group in GROUPS.items():
-            id_high = np.array([[VOCABS[v].size - 1 for v in group.ids]] * group.rows, dtype=np.float32)
-            space[f"{name}_ids"] = spaces.Box(0, id_high, shape=(group.rows, len(group.ids)), dtype=np.float32)
+        for name, group in {**GROUPS, **EXTRAS}.items():
+            if group.ids:
+                id_high = np.array([[VOCABS[v].size - 1 for v in group.ids]] * group.rows, dtype=np.float32)
+                space[f"{name}_ids"] = spaces.Box(0, id_high, shape=(group.rows, len(group.ids)), dtype=np.float32)
             space[f"{name}_num"] = spaces.Box(-np.inf, np.inf, shape=(group.rows, group.n_num), dtype=np.float32)
         self.observation_space = spaces.Dict(space)
         self.begin_run(character, ascension)
@@ -291,6 +335,8 @@ class Sts2Env(gym.Env):
         self._fight = None  # (act, floor) of the fight in progress
         self._fight_hp = {}  # enemy index -> max HP, for every enemy seen in that fight
         self._event_screen, self.event_repeats = None, 0  # see DEAD_EVENT_REPEATS
+        self._paths, self._map_act, self._node = {}, None, None  # paths_beyond of the act's map, and where on it we are
+        self._source = {}  # selection_source of the card selection in progress
         self._new_decision()
 
     def _new_decision(self):
@@ -299,12 +345,29 @@ class Sts2Env(gym.Env):
         self.refused = set()  # actions the host refused for this payload
         self._options = None
 
-    def update_game_state(self, state):
+    def update_game_state(self, state, command=None):
+        """state: the new payload; command: the one that led to it, if known."""
+        self._follow_map(state, command)
+        if state.get("decision") != "card_select":
+            self._source = {}
+        elif (self.state or {}).get("decision") != "card_select":
+            self._source = selection_source(self.state or {}, command)
         self.state = state
         self._new_decision()
         screen = event_screen(state)
         self.event_repeats = self.event_repeats + 1 if screen is not None and screen == self._event_screen else 0
         self._event_screen = screen
+
+    def _follow_map(self, state, command):
+        """Keep the act's map (sent with each map screen) and the player's node on it."""
+        act = progress(state)[0]
+        if act != self._map_act:
+            self._paths, self._map_act, self._node = {}, act, None
+        if (command or {}).get("action") == "select_map_node":
+            self._node = (command["args"]["col"], command["args"]["row"])
+        if state.get("map"):
+            self._paths = paths_beyond(state["map"])
+            self._node = next(((n["col"], n["row"]) for row in state["map"] for n in row if n.get("current")), None)
 
     @property
     def event_is_dead(self):
@@ -325,15 +388,18 @@ class Sts2Env(gym.Env):
         obs = {}
 
         def put(name, rows):
-            group = GROUPS[name]
+            group = GROUPS.get(name) or EXTRAS[name]
             ids = np.zeros((group.rows, len(group.ids)), dtype=np.float32)
             num = np.zeros((group.rows, group.n_num), dtype=np.float32)
             for i, (row_ids, row_num) in enumerate(rows[:group.rows]):
                 ids[i], num[i] = row_ids, row_num
-            obs[f"{name}_ids"], obs[f"{name}_num"] = ids, num
+            if group.ids:
+                obs[f"{name}_ids"] = ids
+            obs[f"{name}_num"] = num
 
-        enemies = live_enemies(state) if decision == "combat_play" else []
-        osty = state.get("osty")
+        fight = fight_state(state)
+        enemies = live_enemies(fight)
+        osty = fight.get("osty")
         incoming = sum(_f(intent.get("total_damage", intent.get("damage")))
                        for e in enemies for intent in e.get("intents") or [])
         act, floor = progress(state)
@@ -342,11 +408,11 @@ class Sts2Env(gym.Env):
         put("global", [([_vid("character", self.character), _vid("decision", decision),
                          _vid("room_type", (state.get("context") or {}).get("room_type"))],
                         [1.0, _f(player.get("hp")) / max_hp, _f(player.get("hp"), 100), _f(player.get("max_hp"), 100),
-                         _f(player.get("block"), 30), _f(state.get("energy"), 5), _f(state.get("max_energy"), 5),
+                         _f(player.get("block"), 30), _f(fight.get("energy"), 5), _f(fight.get("max_energy"), 5),
                          _f(player.get("gold"), 300), _f(act, 4), _f(floor, 20), _f(self.ascension, 20),
-                         _f(state.get("round"), 20), _f(state.get("draw_pile_count"), 30),
-                         _f(state.get("discard_pile_count"), 30), _f(player.get("deck_size"), 40),
-                         _f(state.get("stars"), 10), _f(state.get("orb_slots"), 10),
+                         _f(fight.get("round"), 20), _f(fight.get("draw_pile_count"), 30),
+                         _f(fight.get("discard_pile_count"), 30), _f(player.get("deck_size"), 40),
+                         _f(fight.get("stars"), 10), _f(fight.get("orb_slots"), 10),
                          float(osty is not None), float(bool(osty and osty.get("alive"))),
                          _f(osty.get("hp")) / max(_f(osty.get("max_hp")), 1.0) if osty else 0.0,
                          _f(osty.get("block"), 20) if osty else 0.0, _f(incoming, 50), _f(len(enemies), 5),
@@ -355,7 +421,7 @@ class Sts2Env(gym.Env):
                          _f(state.get("max_select") if select else 0, 5),
                          float(self._skip_command() is not None), _f(len(self.options), MAX_OPTIONS)])])
 
-        hand = (state.get("hand") or []) if decision == "combat_play" else []
+        hand = fight.get("hand") or []
         enemy_slot = {e.get("index"): slot for slot, e in enumerate(enemies)}
         rows = []
         for card in hand:
@@ -387,9 +453,9 @@ class Sts2Env(gym.Env):
         put("enemies", rows)
 
         put("player_powers", [([_vid("power", p.get("name"))], [1.0, _f(p.get("amount"), 10)])
-                              for p in state.get("player_powers") or []])
+                              for p in fight.get("player_powers") or []])
         put("orbs", [([_vid("orb", o.get("name"))], [1.0, _f(o.get("passive"), 10), _f(o.get("evoke"), 10)])
-                     for o in state.get("orbs") or []])
+                     for o in fight.get("orbs") or []])
 
         rows = [([0, 0], [0.0])] * MAX_POTIONS
         for p in player.get("potions") or []:
@@ -409,6 +475,22 @@ class Sts2Env(gym.Env):
             num[GROUPS["options"].num.index("selected")] = float(option.select_index in self.selected)
             rows.append((option.ids, num))
         put("options", rows)
+
+        boss = ((state.get("context") or {}).get("boss") or {}).get("id")
+        source = self._source
+        put("situation", [([_vid("boss", boss), _vid("card", source.get("card")), _vid("potion", source.get("potion")),
+                            _vid("decision", source.get("decision"))], self._paths.get(self._node, NO_PATHS))])
+        choices = (state.get("choices") or []) if decision == "map_select" else []
+        put("map_options", [([], self._paths.get((c.get("col"), c.get("row")), NO_PATHS)) for c in choices])
+
+        piles = {}  # (name, upgraded) -> [a card, copies in the draw pile, copies in the discard pile]
+        for column, pile in ((1, "draw_pile"), (2, "discard_pile")):
+            for card in fight.get(pile) or []:
+                piles.setdefault(_card_key(card), [card, 0, 0])[column] += card.get("count", 1)
+        put("deck_piles", [([], [_f(n, 5) for n in piles.get(_card_key(c), (None, 0, 0))[1:]])
+                           for c in player.get("deck") or []])
+        put("piles", [([_vid("card", _card_name(card)), _vid("card_type", card.get("type"))],
+                       [*card_features(card), _f(draw, 5), _f(discard, 5)]) for card, draw, discard in piles.values()])
         return obs
 
     # --- actions ----------------------------------------------------------------

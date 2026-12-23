@@ -176,7 +176,8 @@ class Learner:
             self.rounds.ack(self.run_id, self.version)
             raise NothingToTrain(f"every rollout in the round for v{self.version} was dropped")
         started = time.monotonic()
-        stats = train(self.model, merge_rollouts(rollouts, self.model), target_kl=self.config.target_kl)
+        stats = train(self.model, merge_rollouts(rollouts, self.model), target_kl=self.config.target_kl,
+                      campfire_coef=self.config.campfire_coef)
         trained = self.version
         if self.checkpoint_dir:
             # Saved before it is published: once an actor can play with a version,

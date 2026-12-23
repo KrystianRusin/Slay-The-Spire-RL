@@ -4,12 +4,13 @@ from torch import nn
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from sts2.env import GROUPS, MAX_ENEMIES, MAX_HAND, MAX_OPTIONS, MAX_POTIONS, N_ACTIONS
+from sts2.env import EXTRAS, GROUPS, MAX_ENEMIES, MAX_HAND, MAX_OPTIONS, MAX_POTIONS, N_ACTIONS
 from sts2.vocab import VOCABS
 
 # The groups whose tokens the heads read, in the order they're flattened.
 HEAD_GROUPS = (("global", 1), ("hand", MAX_HAND), ("enemies", MAX_ENEMIES), ("potions", MAX_POTIONS),
                ("options", MAX_OPTIONS))
+WRITES_TO_TOKENS = ("situation", "map_options", "deck_piles", "piles")
 HEAD_TOKENS = sum(rows for _, rows in HEAD_GROUPS)
 
 
@@ -17,12 +18,25 @@ class AttentionExtractor(BaseFeaturesExtractor):
     def __init__(self, observation_space, embed_dim=64, width=256, layers=4, heads=8):
         super().__init__(observation_space, features_dim=HEAD_TOKENS * width)
         self.width = width
-        labels = sorted({label for group in GROUPS.values() for label in group.ids})
+        labels = sorted({label for group in (*GROUPS.values(), *EXTRAS.values()) for label in group.ids})
         self.embeddings = nn.ModuleDict({label: nn.Embedding(VOCABS[label].size, embed_dim) for label in labels})
         self.encoders = nn.ModuleDict({
             name: nn.Sequential(nn.Linear(len(group.ids) * embed_dim + group.n_num, width), nn.ReLU(),
                                 nn.Linear(width, width))
             for name, group in GROUPS.items()
+        })
+        # What EXTRAS add to the tokens. Those in WRITES_TO_TOKENS start at zero
+        # (AttentionPolicy._build), so weights from before an input existed play
+        # the same with it.
+        def size(name):
+            return len(EXTRAS[name].ids) * embed_dim + EXTRAS[name].n_num
+
+        self.extra = nn.ModuleDict({
+            "situation": nn.Linear(size("situation"), width, bias=False),
+            "map_options": nn.Linear(size("map_options"), width, bias=False),
+            "deck_piles": nn.Linear(size("deck_piles"), width, bias=False),
+            "pile_card": nn.Sequential(nn.Linear(size("piles"), width), nn.ReLU()),
+            "piles": nn.Linear(2 * width, width, bias=False),
         })
         self.kinds = nn.ParameterDict({name: nn.Parameter(th.zeros(width)) for name in GROUPS})
         layer = nn.TransformerEncoderLayer(width, heads, dim_feedforward=2 * width, dropout=0.0,
@@ -30,14 +44,36 @@ class AttentionExtractor(BaseFeaturesExtractor):
         self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(width)
 
+    def _inputs(self, observations, name, group):
+        """A group's rows as vectors: its names' embeddings, then its numbers."""
+        num = observations[f"{name}_num"]
+        if not group.ids:
+            return num
+        ids = observations[f"{name}_ids"].long()
+        embedded = [self.embeddings[label](ids[..., col].clamp(0, VOCABS[label].size - 1))
+                    for col, label in enumerate(group.ids)]
+        return th.cat([*embedded, num], dim=-1)
+
+    def _extras(self, observations):
+        """{group: what EXTRAS add to its tokens}."""
+        inputs = {name: self._inputs(observations, name, group) for name, group in EXTRAS.items()}
+        cards = self.extra["pile_card"](inputs["piles"])
+        copies = observations["piles_num"][..., -2:]  # in the draw pile, in the discard pile
+        piles = th.einsum("bcw,bcp->bpw", cards, copies).flatten(1)
+        options = self.extra["map_options"](inputs["map_options"])
+        return {
+            "global": self.extra["situation"](inputs["situation"]) + self.extra["piles"](piles)[:, None],
+            "options": nn.functional.pad(options, (0, 0, 0, MAX_OPTIONS - options.shape[1])),
+            "deck": self.extra["deck_piles"](inputs["deck_piles"]),
+        }
+
     def forward(self, observations):
+        added = self._extras(observations)
         tokens, present, spans, start = [], [], {}, 0
         for name, group in GROUPS.items():
-            ids = observations[f"{name}_ids"].long()
             num = observations[f"{name}_num"]
-            embedded = [self.embeddings[label](ids[..., col].clamp(0, VOCABS[label].size - 1))
-                        for col, label in enumerate(group.ids)]
-            tokens.append(self.encoders[name](th.cat([*embedded, num], dim=-1)) + self.kinds[name])
+            tokens.append(self.encoders[name](self._inputs(observations, name, group)) + self.kinds[name]
+                          + added.get(name, 0.0))
             present.append(num[..., 0] > 0)  # column 0 is "this row is present"
             spans[name] = (start, start + group.rows)
             start += group.rows
@@ -151,6 +187,20 @@ class AttentionPolicy(MaskableActorCriticPolicy):
         has_options = observations["options_num"][:, :, 0].any(axis=1)
         return in_fight.astype(np.int8) * 2 + has_options.astype(np.int8)
 
+    @staticmethod
+    def at_campfire(observations):
+        """Which steps are a campfire choice."""
+        column = GROUPS["global"].ids.index("decision")
+        return observations["global_ids"][:, 0, column].long() == VOCABS["decision"].id_of("rest_site")
+
+    def evaluate_all(self, observations, actions, action_masks):
+        """evaluate_actions, plus the log-probability of every action."""
+        latent_pi, latent_vf = self.mlp_extractor(self.extract_features(observations))
+        distribution = self._get_action_dist_from_latent(latent_pi)
+        distribution.apply_masking(action_masks)
+        return (self.value_net(latent_vf), distribution.log_prob(actions), distribution.entropy(),
+                distribution.distribution.logits)
+
     def _build(self, lr_schedule):
         super()._build(lr_schedule)
         width = self.features_extractor.width
@@ -162,5 +212,7 @@ class AttentionPolicy(MaskableActorCriticPolicy):
                 if isinstance(module, nn.Linear) and module.out_features in (1, 3):
                     nn.init.orthogonal_(module.weight, gain=gain)
                     nn.init.zeros_(module.bias)
+        for name in WRITES_TO_TOKENS:  # super()._build has initialized every layer
+            nn.init.zeros_(self.features_extractor.extra[name].weight)
         # The optimizer was made for the Linears just replaced.
         self.optimizer = self.optimizer_class(self.parameters(), lr=lr_schedule(1), **self.optimizer_kwargs)

@@ -195,3 +195,41 @@ def test_tuning_settings_can_change_on_resume_and_take_effect(tmp_path):
     assert resumed.version == 1
     assert resumed.model.ent_coef == 0.001
     assert all(group["lr"] == 1e-5 for group in resumed.model.policy.optimizer.param_groups)
+
+
+def without_the_new_inputs(model):
+    """model's weights and optimizer state as a checkpoint from before the network had them."""
+    new = ("features_extractor.extra.", "features_extractor.embeddings.boss.")
+    names = [name for name, _ in model.policy.named_parameters()]
+    kept = [i for i, name in enumerate(names) if not name.startswith(new)]
+    optimizer = model.policy.optimizer.state_dict()
+    return {
+        "policy": {key: value for key, value in model.policy.state_dict().items() if not any(n in key for n in new)},
+        "optimizer": {"state": {position: optimizer["state"][i] for position, i in enumerate(kept)},
+                      "param_groups": [{**optimizer["param_groups"][0], "params": list(range(len(kept)))}]},
+    }
+
+
+def test_a_checkpoint_from_before_the_new_inputs_resumes_with_each_optimizer_state_on_its_own_weight(tmp_path):
+    service = LearnerService(CONFIG, Recorder())
+    train_one_round(service, seed=0)
+    old = without_the_new_inputs(service.model)
+    model = make_model(CONFIG)
+    checkpoint.restore(model, old)
+
+    before = dict(service.policy.named_parameters())
+    for name, parameter in model.policy.named_parameters():
+        state = model.policy.optimizer.state.get(parameter)
+        if name.startswith(("features_extractor.extra.", "features_extractor.embeddings.boss.")):
+            assert not state
+        else:
+            assert th.equal(parameter, before[name])
+            assert th.equal(state["exp_avg"], service.policy.optimizer.state[before[name]]["exp_avg"])
+
+
+def test_weights_missing_anything_else_are_refused():
+    model = make_model(CONFIG)
+    weights = model.policy.state_dict()
+    weights.pop("value_net.net.0.weight")
+    with pytest.raises(RuntimeError, match="value_net"):
+        checkpoint.load_policy(model.policy, weights)

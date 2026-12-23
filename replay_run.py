@@ -55,7 +55,7 @@ def record(args):
     env = Sts2Env(gamma=config.gamma)
     model = make_model(config, env=env)
     if state:
-        model.policy.load_state_dict(state["policy"])
+        checkpoint.load_policy(model.policy, state["policy"])
         print(f"Policy v{state['version']} from {state['path']}", flush=True)
     else:
         print("No checkpoint: playing with random weights", flush=True)

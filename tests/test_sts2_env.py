@@ -9,7 +9,7 @@ import copy
 import numpy as np
 import pytest
 
-from sts2.env import (ACT_CLEARED, BOSS_ARRIVAL_HP, BOSS_DAMAGE_WEIGHT, CONFIRM, DISCARD_BASE, HP_WEIGHT, KILL_BONUS, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE, POTION_BASE,
+from sts2.env import (ACT_CLEARED, EXTRAS, BOSS_ARRIVAL_HP, BOSS_DAMAGE_WEIGHT, CONFIRM, DISCARD_BASE, HP_WEIGHT, KILL_BONUS, ELITE_WON, END_TURN, GROUPS, N_ACTIONS, OPTION_BASE, PLAY_BASE, POTION_BASE,
                       RUN_WON, SKIP, TARGETS, Sts2Env)
 from sts2.vocab import VOCABS
 from tests.conftest import load_sts2, sts2_fixture_names
@@ -319,3 +319,65 @@ def test_an_event_screen_where_something_changed_is_not_a_repeat():
         changed["player"]["gold"] = gold
         env.update_game_state(changed)
     assert not env.event_is_dead
+
+
+def num(obs, group, column, row=0):
+    return obs[f"{group}_num"][row][EXTRAS[group].num.index(column)]
+
+
+def test_the_boss_is_in_every_observation():
+    seen = {load_sts2(name)["context"]["boss"]["id"]: int(env_on(load_sts2(name)).observe()["situation_ids"][0, 0])
+            for name in ("combat_play", "shop", "card_reward", "map_select")}
+    assert len(seen) == 2 and 0 not in seen.values() and len(set(seen.values())) == 2
+
+
+def test_map_options_say_what_is_beyond_them_and_the_chosen_node_is_remembered():
+    payload = load_sts2("map_select")
+    first, second = payload["choices"][:2]
+    at = lambda c: {"col": c["col"], "row": c["row"]}
+    elite = {"col": 0, "row": 2, "type": "Elite", "children": []}
+    payload["map"] = [[{**at(first), "type": "Monster", "children": [at(elite)]},
+                       {**at(second), "type": "Monster", "children": []}], [elite]]
+    env = env_on(payload)
+    obs = env.observe()
+    assert num(obs, "map_options", "near_Elite", 0) == 1 and num(obs, "map_options", "near_Elite", 1) == 0
+
+    env.update_game_state(load_sts2("combat_play"), {"action": "select_map_node", "args": at(first)})
+    assert num(env.observe(), "situation", "near_Elite") == 1
+
+    later = load_sts2("rest_site")
+    later["context"]["act"] = 2
+    env.update_game_state(later)
+    assert not env.observe()["situation_num"].any()  # another act's map
+
+
+def test_a_selection_in_a_fight_shows_the_fight_and_the_card_that_opened_it():
+    fight, select = load_sts2("combat_play"), load_sts2("card_select")
+    env = env_on(fight)
+    card = fight["hand"][1]
+    select["fight"] = fight
+    env.update_game_state(select, {"action": "play_card", "args": {"card_index": card["index"]}})
+    obs = env.observe()
+    in_fight = env_on(fight).observe()
+    for group in ("hand", "enemies", "player_powers"):
+        assert np.array_equal(obs[f"{group}_num"], in_fight[f"{group}_num"])
+    assert obs["enemies_num"][0, 0] == 1
+    assert obs["situation_ids"][0, 1] == VOCABS["card"].id_of(card["name"])
+    assert obs["situation_ids"][0, 3] == VOCABS["decision"].id_of("combat_play")
+    assert not any(PLAY_BASE <= a < OPTION_BASE for a in env.commands())  # only the selection can be answered
+
+    env.update_game_state(fight)
+    assert not env.observe()["situation_ids"][0, 1:].any()
+
+
+def test_piles_are_counted_per_card_and_marked_on_the_deck():
+    payload = load_sts2("combat_play")
+    payload["player"]["deck"] = [{"name": "Strike", "type": "Attack"}, {"name": "Strike+", "type": "Attack"}]
+    payload["draw_pile"] = [{"name": "Strike", "type": "Attack", "upgraded": False, "count": 3},
+                            {"name": "Wound", "type": "Status", "upgraded": False, "count": 1}]
+    payload["discard_pile"] = [{"name": "Strike", "type": "Attack", "upgraded": False, "count": 1}]
+    obs = env_on(payload).observe()
+    assert (num(obs, "deck_piles", "in_draw"), num(obs, "deck_piles", "in_discard")) == (pytest.approx(0.6), pytest.approx(0.2))
+    assert num(obs, "deck_piles", "in_draw", 1) == 0  # the upgraded one isn't there
+    assert obs["piles_num"][:, 0].sum() == 2
+    assert obs["piles_ids"][1, 0] == VOCABS["card"].id_of("Wound")

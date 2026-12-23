@@ -6,7 +6,7 @@ import pytest
 import torch as th
 from sb3_contrib.ppo_mask import MaskablePPO
 
-from model.model_utils import ppo_loss, train
+from model.model_utils import ppo_loss, train, uniform_kl
 from sts2.env import Sts2Env
 
 from tests.rollouts import fill, make_buffer
@@ -89,3 +89,14 @@ def test_explained_variance_is_0_when_the_values_are_just_the_mean():
     buffer.values[:] = buffer.returns.mean()
 
     assert train(model, buffer).explained_variance == pytest.approx(0.0, abs=1e-5)
+
+
+def test_the_campfire_term_revives_a_dropped_option_and_leaves_other_screens_alone():
+    logits = th.tensor([[9.0, 0.0, 5.0], [9.0, 0.0, 5.0]], requires_grad=True)
+    legal = th.tensor([[True, True, False], [True, True, False]])
+    log_probs = th.log_softmax(logits.masked_fill(~legal, -1e8), dim=1)
+
+    uniform_kl(log_probs, legal, th.tensor([True, False])).backward()
+
+    assert th.allclose(logits.grad[0], th.tensor([0.25, -0.25, 0.0]), atol=1e-3)  # (p - 1/2) / 2 steps
+    assert th.equal(logits.grad[1], th.zeros(3))

@@ -3,8 +3,9 @@ documents become payloads the trained environment can encode, and the
 policy's commands become the mod's actions."""
 import pytest
 
-from sts2.env import END_TURN, OPTION_BASE, PLAY_BASE, SKIP, TARGETS, Sts2Env
+from sts2.env import END_TURN, EXTRAS, OPTION_BASE, PLAY_BASE, SKIP, TARGETS, Sts2Env
 from sts2.live import CHEST_POLLS, LiveGame
+from sts2.vocab import VOCABS
 
 PLAYER = {
     "character": "The Ironclad", "hp": 70, "max_hp": 80, "block": 0, "gold": 120,
@@ -260,3 +261,27 @@ def test_a_later_act_opens_on_floor_0_and_its_first_room_is_floor_1():
     assert game.to_payload(act2_map)["context"]["floor"] == 0
     ancient = {"state_type": "event", "run": {"act": 2, "floor": 18}, "event": {"event_id": "DARV", "options": []}}
     assert game.to_payload(ancient)["context"]["floor"] == 1
+
+
+def test_the_map_the_boss_and_the_piles_reach_the_observation():
+    game = LiveGame()
+    map_state = {"state_type": "map", "run": {"act": 1, "floor": 2}, "player": PLAYER,
+                 "map": {"next_options": [{"index": 0, "col": 2, "row": 3, "type": "Monster"}],
+                         "current_position": {"col": 2, "row": 2}, "boss": {"col": 3, "row": 9, "id": "VANTOM_BOSS"},
+                         "nodes": [{"col": 2, "row": 2, "type": "Monster", "children": [[2, 3]]},
+                                   {"col": 2, "row": 3, "type": "Monster", "children": [[2, 4]]},
+                                   {"col": 2, "row": 4, "type": "Elite", "children": []}]}}
+    obs = encode(game, map_state).observe()
+    near_elite = EXTRAS["map_options"].num.index("near_Elite")
+    assert obs["map_options_num"][0, near_elite] == 1 and obs["situation_num"][0, near_elite] == 0.5
+
+    obs = encode(game, combat_state()).observe()
+    assert obs["situation_ids"][0, 0] == VOCABS["boss"].id_of("VANTOM_BOSS")
+    assert obs["piles_ids"][0, 0] == VOCABS["card"].id_of("Bash")
+
+
+def test_a_hand_selection_shows_the_fight():
+    state = dict(combat_state(), state_type="hand_select",
+                 hand_select={"prompt": "Choose a card to Discard.", "cards": [{"index": 0, "name": "Strike"}]})
+    obs = encode(LiveGame(), state).observe()
+    assert obs["enemies_num"][0, 0] == 1 and obs["hand_num"][1, 0] == 1
