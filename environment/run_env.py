@@ -18,7 +18,7 @@ import torch as th
 
 from model.custom_rollout_buffer import CustomRolloutBuffer
 from model.policy import TrainingConfig, make_model
-from sts2.env import Sts2Env
+from sts2.env import Sts2Env, bought_nothing
 from sts2.host import Host, HostError
 from sts2.metrics import FightTracker, PlayTracker, ProgressTracker, card_reward_choice, report_episode
 from sts2.replay import Recorder
@@ -225,6 +225,9 @@ def play_run(actor, host, character, seed, ascension=0, first_state=None):
             if reply.get("error_code") == "combat_turn_timeout" or refusals >= MAX_REFUSALS:
                 raise HostError(f"stuck at {actor.env.state.get('decision')}: {reply.get('message')}")
             refusals += 1
+            actor.refused()
+            continue
+        if bought_nothing(actor.env.state, command, reply):
             actor.refused()
             continue
         refusals = 0

@@ -131,3 +131,15 @@ def test_a_run_whose_host_replies_take_too_long_is_cut_off(actor, chosen, monkey
     assert len(host.sent) == 4
     assert result["host_seconds"] == 12.0
     assert actor.buffer.dones[actor.buffer.pos - 1] == 1.0
+
+
+def test_a_purchase_the_shop_turns_down_silently_counts_as_refused(actor, chosen):
+    shop = copy.deepcopy(load_sts2("shop"))
+    shop["player"]["gold"] = 1000
+    bought = copy.deepcopy(shop)
+    bought["player"]["gold"] -= 50
+    chosen += [OPTION_BASE, OPTION_BASE + 1, SKIP]
+    host = ScriptedHost(shop, [shop, bought, game_over()])
+    play_run(actor, host, "Ironclad", "seed")  # the script couldn't pick OPTION_BASE + 1 next if that weren't legal
+    assert actor.buffer.pos == 2  # the real purchase and leaving
+    assert not actor.buffer.action_masks[0][OPTION_BASE]  # what did nothing is off the table

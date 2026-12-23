@@ -238,6 +238,17 @@ def live_enemies(state):
     return [e for e in state.get("enemies") or [] if (e.get("hp") or 0) > 0][:MAX_ENEMIES]
 
 
+def bought_nothing(previous, command, current):
+    """Whether command was a purchase the shop turned down without an error, as it
+    does for a potion with every slot full."""
+    def holdings(state):
+        player = state.get("player") or {}
+        return [player.get("gold"), *[len(player.get(kind) or []) for kind in ("deck", "relics", "potions")]]
+
+    return (command["action"].startswith("buy_") and current.get("decision") == "shop"
+            and holdings(previous) == holdings(current))
+
+
 def fight_state(state):
     """The fight a payload shows: the payload itself, or the one a mid-fight card selection carries."""
     return state if state.get("decision") == "combat_play" else state.get("fight") or {}
