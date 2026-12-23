@@ -1,4 +1,5 @@
 """The learner saves its state after every update and resumes from it on restart."""
+import dataclasses
 import os
 
 import numpy as np
@@ -233,3 +234,38 @@ def test_weights_missing_anything_else_are_refused():
     weights.pop("value_net.net.0.weight")
     with pytest.raises(RuntimeError, match="value_net"):
         checkpoint.load_policy(model.policy, weights)
+
+
+def test_a_run_resumes_with_more_attention_layers_playing_the_same_and_trains_them(tmp_path):
+    before = LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))
+    train_one_round(before, seed=1)
+    after = LearnerService(dataclasses.replace(CONFIG, attention_layers=3), Recorder(), checkpoint_dir=str(tmp_path))
+    assert (after.version, after.run_id) == (1, before.run_id)
+
+    rollout = play(before.model)
+    observations = {key: th.as_tensor(value[:32]) for key, value in rollout.observations.items()}
+    actions, masks = th.as_tensor(rollout.actions[:32]), th.as_tensor(rollout.action_masks[:32])
+    with th.no_grad():
+        for old, new in zip(before.policy.evaluate_actions(observations, actions.flatten(), masks),
+                            after.policy.evaluate_actions(observations, actions.flatten(), masks)):
+            assert th.allclose(old, new, atol=1e-5)
+
+    names = [name for name, _ in after.policy.named_parameters()]
+    state = after.policy.optimizer.state_dict()["state"]
+    old_state = dict(zip([name for name, _ in before.policy.named_parameters()],
+                         before.policy.optimizer.state_dict()["state"].values()))
+    assert {names[i] for i in state} == set(old_state)
+    assert all(th.equal(values["exp_avg"], old_state[names[i]]["exp_avg"]) for i, values in state.items())
+
+    train_one_round(after, seed=2)
+    train_one_round(after, seed=3)
+    for layer in after.policy.features_extractor.encoder.layers[1:]:
+        assert all(parameter.abs().sum() > 0 for parameter in layer.parameters())
+    resumed = LearnerService(dataclasses.replace(CONFIG, attention_layers=3), Recorder(), checkpoint_dir=str(tmp_path))
+    assert state_dict_digest(resumed.policy.state_dict()) == state_dict_digest(after.policy.state_dict())
+
+
+def test_fewer_attention_layers_are_refused(tmp_path):
+    LearnerService(dataclasses.replace(CONFIG, attention_layers=2), Recorder(), checkpoint_dir=str(tmp_path))
+    with pytest.raises(checkpoint.ConfigMismatch, match="attention_layers"):
+        LearnerService(CONFIG, Recorder(), checkpoint_dir=str(tmp_path))

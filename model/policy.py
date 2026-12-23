@@ -49,14 +49,15 @@ class TrainingConfig:
     batch_size: int = 512
     # The network (sts2/attention.py): a transformer over every card, enemy,
     # option..., then a head that scores each action from the tokens it
-    # involves. The weights only fit a network built with the same values.
+    # involves. The weights only fit a network built with the same values,
+    # except that a run can resume with more layers (model/checkpoint.py).
     #   embed_dim         numbers that describe each name (a card, a relic...)
     #   attention_width   size of each token
     #   attention_layers  rounds of every token looking at every other
     #   attention_heads   separate "questions" each token asks per round
     embed_dim: int = 64
     attention_width: int = 256
-    attention_layers: int = 4
+    attention_layers: int = 8
     attention_heads: int = 8
 
 

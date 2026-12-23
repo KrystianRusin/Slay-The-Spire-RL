@@ -25,7 +25,10 @@ MILESTONE = 100
 # progress stalls, say). Anything else changed means a different run.
 TUNABLE = ("learning_rate", "ent_coef", "campfire_coef", "target_kl", "clip_range", "n_epochs", "batch_size")
 _NAME = re.compile(r"^v(\d+)\.pt$")
+_LAYER = re.compile(r"features_extractor\.encoder\.layers\.(\d+)\.")
 _TEMP_SUFFIX = ".tmp"
+# A run can also resume with more of these, but not fewer.
+GROWABLE = ("attention_layers",)
 _NEW_INPUTS = ("features_extractor.extra.", "features_extractor.embeddings.boss.")
 
 
@@ -102,23 +105,41 @@ def load_file(path):
 
 def check_config(saved, wanted):
     """Raise ConfigMismatch naming every field where saved and wanted differ, apart from
-    TUNABLE ones. Returns the TUNABLE changes, as text, for the log."""
+    TUNABLE ones and GROWABLE ones that grow. Returns those changes, as text, for the log."""
     saved_fields, wanted_fields = dataclasses.asdict(saved), dataclasses.asdict(wanted)
-    differences = [f"{key}: checkpoint has {saved_fields[key]}, asked for {wanted_fields[key]}"
-                   for key in wanted_fields if saved_fields.get(key) != wanted_fields[key]]
-    blocking = [d for d in differences if d.split(":")[0] not in TUNABLE]
+    allowed, blocking = [], []
+    for key, wanted_value in wanted_fields.items():
+        saved_value = saved_fields.get(key)
+        if saved_value == wanted_value:
+            continue
+        fine = key in TUNABLE or (key in GROWABLE and wanted_value > saved_value)
+        (allowed if fine else blocking).append(f"{key}: checkpoint has {saved_value}, asked for {wanted_value}")
     if blocking:
         raise ConfigMismatch("; ".join(blocking))
-    return [d for d in differences if d.split(":")[0] in TUNABLE]
+    return allowed
+
+
+def _attention_layer(key):
+    """Which attention layer the weight named key belongs to, -1 if none."""
+    match = _LAYER.search(key)
+    return int(match.group(1)) if match else -1
+
+
+def _attention_layers(state_dict):
+    return max(map(_attention_layer, state_dict), default=-1) + 1
 
 
 def load_policy(policy, state_dict):
-    """Load weights into policy. Inputs the network gained since they were saved
-    (sts2/attention.py) keep their starting values, which leave its play unchanged."""
+    """Load weights into policy. Inputs and attention layers the network gained since
+    they were saved (sts2/attention.py) start out leaving its play unchanged."""
+    layers = _attention_layers(state_dict)
     missing, unexpected = policy.load_state_dict(state_dict, strict=False)
-    wrong = [*unexpected, *[key for key in missing if not any(new in key for new in _NEW_INPUTS)]]
+    wrong = [*unexpected, *[key for key in missing if not any(new in key for new in _NEW_INPUTS)
+                            and not (layers and _attention_layer(key) >= layers)]]
     if wrong:
         raise RuntimeError(f"these weights don't fit the network: {', '.join(wrong)}")
+    if layers < _attention_layers(policy.state_dict()):
+        policy.features_extractor.pass_through_from(layers)
 
 
 def _optimizer_state(policy, state):

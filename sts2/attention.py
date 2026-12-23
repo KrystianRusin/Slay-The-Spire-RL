@@ -44,6 +44,15 @@ class AttentionExtractor(BaseFeaturesExtractor):
         self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(width)
 
+    def pass_through_from(self, first):
+        """Make the attention layers from number first on hand their tokens on unchanged.
+        A layer adds its attention's and its feedforward's output to the tokens, so
+        zeroing the last step of each does it, and both can still learn."""
+        for layer in self.encoder.layers[first:]:
+            for last_step in (layer.self_attn.out_proj, layer.linear2):
+                nn.init.zeros_(last_step.weight)
+                nn.init.zeros_(last_step.bias)
+
     def _inputs(self, observations, name, group):
         """A group's rows as vectors: its names' embeddings, then its numbers."""
         num = observations[f"{name}_num"]

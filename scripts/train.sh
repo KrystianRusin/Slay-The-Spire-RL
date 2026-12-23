@@ -24,7 +24,8 @@
 # NUM_ACTORS [12] leaves some CPU free for development. STS2_ASCENSION [0].
 # Changing NUM_ACTORS between runs is fine. In model/policy.py, the tuning
 # settings (model/checkpoint.py TUNABLE: learning rate, entropy bonus, KL brake,
-# clip, epochs, minibatch) can change and the run resumes; changing any other
+# clip, epochs, minibatch) can change and the run resumes, and attention_layers
+# can go up (GROWABLE); changing any other
 # makes the learner refuse to resume (move run/train/sts2-learner aside to
 # start over).
 set -euo pipefail
